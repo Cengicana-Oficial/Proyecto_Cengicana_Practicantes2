@@ -316,6 +316,7 @@ $inicialUsuario = mb_strtoupper(mb_substr($user['nombre'], 0, 1, 'UTF-8'), 'UTF-
                             <?php // Editar roles y permisos es solo de superadmin (ver roles/_guard.php). ?>
                             <?php if ((int) ($_SESSION['es_superadmin'] ?? 0) === 1): ?>
                                 <a href="roles/roles.php"><span class="material-symbols-outlined">admin_panel_settings</span> Roles y permisos</a>
+                                <a href="correo/smtp.php"><span class="material-symbols-outlined">mail</span> Correo (SMTP)</a>
                             <?php endif; ?>
                             <?php if (menu_can('gestionar_modulos')): ?>
                                 <a href="modulos/modulos.php"><span class="material-symbols-outlined">widgets</span> Módulos</a>

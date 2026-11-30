@@ -28,6 +28,10 @@ function asegurar_tablas_permisos(PDO $conn)
                     ON DELETE CASCADE
             )
         ");
+
+        // Servidor de correo comun a todos los modulos (Administracion > Correo (SMTP)).
+        require_once __DIR__ . '/smtp_central.php';
+        cengi_smtp_asegurar_tabla($conn);
     }
 
     sembrar_permisos_base($conn);
