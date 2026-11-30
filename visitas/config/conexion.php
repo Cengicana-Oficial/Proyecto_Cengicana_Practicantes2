@@ -75,14 +75,7 @@ class Conexion {
     public static function conectar() {
         self::cargarEnv();
 
-        // Supabase PostgreSQL es el backend predeterminado. El modo MySQL se
-        // conserva únicamente para instalaciones antiguas que todavía lo
-        // indiquen explícitamente en su .env.
-        $driver = strtolower((string) self::env('VISITS_DB_DRIVER', 'pgsql'));
-        if ($driver === 'pgsql' || $driver === 'postgres' || $driver === 'postgresql') {
-            return self::conectarSupabase();
-        }
-
+        // Base MySQL propia del modulo (cengi_visitas, deploy/mysql/init/17 y 73).
         $host = self::env('DB_HOST');
         $usingLegacyConnection = self::isPlaceholder($host);
         $port = self::env('DB_PORT', self::loginEnv('DB_PORT', 3306));
@@ -94,7 +87,7 @@ class Conexion {
         // mantiene la conexión heredada de Aiven hasta terminar la migración.
         $host = $usingLegacyConnection ? self::loginEnv('DB_HOST') : $host;
         $port = $usingLegacyConnection ? self::loginEnv('DB_PORT', 3306) : $port;
-        $db = self::isPlaceholder($db) ? 'Pruebas' : $db;
+        $db = self::isPlaceholder($db) ? 'cengi_visitas' : $db;
         $user = self::isPlaceholder($user) ? self::loginEnv('DB_USER') : $user;
         $pass = self::isPlaceholder($pass)
             ? self::loginEnv('DB_PASS', self::loginEnv('DB_PASSWORD', ''))
@@ -119,7 +112,7 @@ class Conexion {
         }
 
         return new PDO(
-            "mysql:host=$host;port=$port;dbname=$db;charset=utf8",
+            "mysql:host=$host;port=$port;dbname=$db;charset=utf8mb4",
             $user,
             $pass,
             $options
@@ -128,11 +121,6 @@ class Conexion {
 
     public static function conectarUsuariosMenu() {
         self::cargarEnv();
-
-        $driver = strtolower((string) self::env('VISITS_DB_DRIVER', 'pgsql'));
-        if ($driver === 'pgsql' || $driver === 'postgres' || $driver === 'postgresql') {
-            return self::conectarSupabase();
-        }
 
         $host = self::env('DB_MENU_HOST', self::loginEnv('DB_HOST'));
         $port = self::env('DB_MENU_PORT', self::loginEnv('DB_PORT', 3306));
@@ -145,7 +133,7 @@ class Conexion {
         }
 
         return new PDO(
-            "mysql:host=$host;port=$port;dbname=$db;charset=utf8",
+            "mysql:host=$host;port=$port;dbname=$db;charset=utf8mb4",
             $user,
             $pass,
             [
@@ -155,60 +143,9 @@ class Conexion {
         );
     }
 
-    private static function conectarSupabase() {
-        if (!extension_loaded('pdo_pgsql')) {
-            throw new RuntimeException(
-                'La extension pdo_pgsql no esta habilitada en PHP. Habilita extension=pdo_pgsql en php.ini y reinicia Apache.'
-            );
-        }
-
-        $databaseUrl = (string) self::env(
-            'VISITS_DATABASE_URL',
-            self::env('SUPABASE_DATABASE_URL', '')
-        );
-        if ($databaseUrl !== '') {
-            $parts = parse_url($databaseUrl);
-            if ($parts === false || empty($parts['host']) || empty($parts['user'])) {
-                throw new RuntimeException('VISITS_DATABASE_URL no tiene un formato PostgreSQL valido.');
-            }
-            $host = $parts['host'];
-            $port = $parts['port'] ?? 5432;
-            $db = ltrim((string) ($parts['path'] ?? '/postgres'), '/');
-            $user = rawurldecode((string) $parts['user']);
-            $pass = rawurldecode((string) ($parts['pass'] ?? ''));
-            parse_str((string) ($parts['query'] ?? ''), $query);
-            $sslMode = $query['sslmode'] ?? 'require';
-        } else {
-            $host = self::env('VISITS_DB_HOST');
-            $port = self::env('VISITS_DB_PORT', 5432);
-            $db = self::env('VISITS_DB_NAME', 'postgres');
-            $user = self::env('VISITS_DB_USER');
-            $pass = self::env('VISITS_DB_PASS', '');
-            $sslMode = self::env('VISITS_DB_SSLMODE', 'require');
-        }
-
-        if (!$host || !$db || !$user || self::isPlaceholder($host) || self::isPlaceholder($user)) {
-            throw new RuntimeException('Faltan las variables VISITS_DB_* para conectar Visitas con Supabase.');
-        }
-
-        $pdo = new PDO(
-            "pgsql:host={$host};port={$port};dbname={$db};sslmode={$sslMode}",
-            $user,
-            $pass,
-            [
-                PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION,
-                PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC,
-                PDO::ATTR_EMULATE_PREPARES => false,
-            ]
-        );
-        $pdo->exec("set search_path to visits, public");
-        return $pdo;
-    }
-
+    /** Visitas usa solo MySQL; se conserva para el codigo que pregunta por el motor. */
     public static function driver(): string {
-        self::cargarEnv();
-        $driver = strtolower((string) self::env('VISITS_DB_DRIVER', 'pgsql'));
-        return in_array($driver, ['pgsql', 'postgres', 'postgresql'], true) ? 'pgsql' : 'mysql';
+        return 'mysql';
     }
 
     public static function setting(string $key, $default = null) {

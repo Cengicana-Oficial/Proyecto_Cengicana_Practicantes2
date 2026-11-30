@@ -216,7 +216,7 @@
       </section>
 
       <section id="usersView" class="view admin-only">
-        <div class="heading"><div><p class="overline blue">ADMINISTRACIÓN</p><h2>Usuarios de CengiSalas</h2><p>Crea cuentas de Módulos con acceso exclusivo a CengiSalas o asigna un rol a las cuentas existentes.</p></div><div class="heading-actions"><button id="createPortalUser" class="button primary" type="button"><span class="material-symbols-outlined" aria-hidden="true">person_add</span>Crear usuario</button><button id="managePermissions" class="button secondary" type="button">▣ Asignar rol</button><button id="manageOrganizations" class="button secondary" type="button">◇ Instituciones</button></div></div>
+        <div class="heading"><div><p class="overline blue">ADMINISTRACIÓN</p><h2>Usuarios de CengiSalas</h2><p>Asigna un rol de CengiSalas a las cuentas del portal. Las cuentas nuevas se crean en Administración &gt; Usuarios de Módulos.</p></div><div class="heading-actions"><button id="createPortalUser" class="button primary" type="button" hidden><span class="material-symbols-outlined" aria-hidden="true">person_add</span>Crear usuario</button><button id="managePermissions" class="button secondary" type="button">▣ Asignar rol</button><button id="manageOrganizations" class="button secondary" type="button">◇ Instituciones</button></div></div>
         <article class="panel user-management-panel">
           <div class="portal-users-tools"><label>Buscar usuario<input id="portalUserSearch" type="search" placeholder="Nombre o correo"></label><button id="portalUserRefresh" class="button secondary" type="button">Actualizar</button></div>
           <div id="userGroups" class="user-groups"></div>
@@ -261,11 +261,10 @@
 
   <div id="modal" class="modal-bg hidden"><div class="modal"><button id="closeModal">×</button><div id="modalBody"></div></div></div>
   <div id="toasts"></div>
-  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+  <script src="modules/salas/js/datos.js?v=20261204-1"></script>
   <script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/jspdf@2.5.1/dist/jspdf.umd.min.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/jspdf-autotable@3.8.2/dist/jspdf.plugin.autotable.min.js"></script>
-  <script src="supabase-config.js?v=20261007-3"></script>
   <script src="modules/salas/js/public-landing.js?v=20261001-1"></script>
   <script src="modules/salas/js/app.js?v=20261110-1"></script>
 </body>

@@ -50,102 +50,58 @@ final class VisitStorage
         $safeName = $safeName !== '' ? $safeName : 'documento';
         $filename = gmdate('YmdHis') . '_' . bin2hex(random_bytes(5)) . '_' . $safeName . '.' . $extension;
 
-        if (Conexion::driver() !== 'pgsql') {
-            $folder = dirname(__DIR__) . '/uploads/' . $category;
-            if (!is_dir($folder) && !mkdir($folder, 0775, true) && !is_dir($folder)) {
-                throw new RuntimeException('No se pudo crear la carpeta de documentos.');
-            }
-            $destination = $folder . DIRECTORY_SEPARATOR . $filename;
-            if (!move_uploaded_file((string) $file['tmp_name'], $destination)) {
-                throw new RuntimeException('No se pudo guardar el archivo.');
-            }
-            return [$destination, $filename];
+        // Los documentos se guardan en visitas/uploads/<categoria> (en produccion, bind mount
+        // de uploads/visitas; ver docker-compose.prod.yml). Apache no ejecuta nada ahi.
+        $folder = self::baseDir() . '/' . $category;
+        if (!is_dir($folder) && !mkdir($folder, 0775, true) && !is_dir($folder)) {
+            throw new RuntimeException('No se pudo crear la carpeta de documentos.');
         }
+        $destination = $folder . DIRECTORY_SEPARATOR . $filename;
+        if (!move_uploaded_file((string) $file['tmp_name'], $destination)) {
+            throw new RuntimeException('No se pudo guardar el archivo.');
+        }
+        return [$destination, $filename];
+    }
 
-        $objectPath = $category . '/' . gmdate('Y/m') . '/' . $filename;
-        self::request('POST', $objectPath, (string) file_get_contents((string) $file['tmp_name']), $mime, true);
-        return [$objectPath, $filename];
+    private static function baseDir(): string
+    {
+        return dirname(__DIR__) . '/uploads';
+    }
+
+    /** Ruta absoluta de un documento guardado, solo si esta dentro de visitas/uploads. */
+    private static function resolve(string $path): ?string
+    {
+        $base = realpath(self::baseDir());
+        $absoluta = str_starts_with($path, '/') || preg_match('#^[A-Za-z]:[\\\\/]#', $path) === 1;
+        $candidate = $absoluta ? $path : self::baseDir() . '/' . $path;
+        $real = realpath($candidate);
+        if ($base === false || $real === false || !is_file($real) || !str_starts_with($real, $base . DIRECTORY_SEPARATOR)) {
+            return null;
+        }
+        return $real;
     }
 
     public static function streamObject(string $objectPath, string $downloadName): void
     {
-        [$body, $contentType] = self::request('GET', $objectPath);
-        header('Content-Type: ' . ($contentType ?: 'application/octet-stream'));
+        $path = self::resolve($objectPath);
+        if ($path === null) {
+            http_response_code(404);
+            exit('Documento no encontrado.');
+        }
+        header('Content-Type: ' . (mime_content_type($path) ?: 'application/octet-stream'));
         header('Content-Disposition: inline; filename="' . str_replace('"', '', basename($downloadName)) . '"');
-        header('Content-Length: ' . strlen($body));
+        header('Content-Length: ' . filesize($path));
         header('Cache-Control: private, no-store');
-        echo $body;
+        header('X-Content-Type-Options: nosniff');
+        readfile($path);
         exit;
     }
 
     public static function deleteObject(string $objectPath): void
     {
-        self::request('DELETE', $objectPath);
-    }
-
-    private static function request(string $method, string $objectPath, ?string $body = null, ?string $contentType = null, bool $upsert = false): array
-    {
-        $url = rtrim((string) Conexion::setting('SUPABASE_URL', ''), '/');
-        // Supabase nuevo usa claves secretas opacas (sb_secret_…). Para
-        // instalaciones antiguas también aceptamos el service_role JWT.
-        $serviceKey = (string) Conexion::setting(
-            'SUPABASE_SECRET_KEY',
-            Conexion::setting('SUPABASE_SERVICE_ROLE_KEY', '')
-        );
-        if ($url === '' || $serviceKey === '') {
-            throw new RuntimeException('Falta la configuración privada de Supabase Storage.');
+        $path = self::resolve($objectPath);
+        if ($path !== null) {
+            @unlink($path);
         }
-        // La publishable/anon key no puede escribir en un bucket privado.
-        if (preg_match('/(?:^|_)publishable_/i', $serviceKey) || preg_match('/^anon\b/i', $serviceKey)) {
-            throw new RuntimeException(
-                'La clave configurada para Storage es pública. Usa SUPABASE_SECRET_KEY (sb_secret_…) o la clave privada service_role JWT, nunca la publishable/anon.'
-            );
-        }
-        $isSecretKey = str_starts_with($serviceKey, 'sb_secret_');
-        if (!$isSecretKey && substr_count($serviceKey, '.') < 2) {
-            throw new RuntimeException(
-                'La clave privada de Supabase Storage no tiene un formato válido. Usa SUPABASE_SECRET_KEY (sb_secret_…) o un service_role JWT.'
-            );
-        }
-
-        $encodedPath = str_replace('%2F', '/', rawurlencode(ltrim($objectPath, '/')));
-        $endpoint = $url . '/storage/v1/object/' . ($method === 'GET' ? 'authenticated/' : '')
-            . 'visit-documents/' . $encodedPath;
-        $headers = ['apikey: ' . $serviceKey];
-        // Las claves nuevas sb_secret_ no son JWT y no deben enviarse como
-        // Bearer; hacerlo provoca exactamente "Invalid Compact JWS".
-        if (!$isSecretKey) {
-            $headers[] = 'Authorization: Bearer ' . $serviceKey;
-        }
-        if ($contentType !== null) {
-            $headers[] = 'Content-Type: ' . $contentType;
-        }
-        if ($upsert) {
-            $headers[] = 'x-upsert: true';
-        }
-
-        $handle = curl_init($endpoint);
-        curl_setopt_array($handle, [
-            CURLOPT_CUSTOMREQUEST => $method,
-            CURLOPT_POSTFIELDS => $body,
-            CURLOPT_RETURNTRANSFER => true,
-            CURLOPT_HEADER => true,
-            CURLOPT_HTTPHEADER => $headers,
-            CURLOPT_CONNECTTIMEOUT => 10,
-            CURLOPT_TIMEOUT => 60,
-            CURLOPT_USERAGENT => 'cengisalas-server/1.0',
-        ]);
-        $response = curl_exec($handle);
-        $status = (int) curl_getinfo($handle, CURLINFO_HTTP_CODE);
-        $headerSize = (int) curl_getinfo($handle, CURLINFO_HEADER_SIZE);
-        $responseType = (string) curl_getinfo($handle, CURLINFO_CONTENT_TYPE);
-        $error = curl_error($handle);
-        curl_close($handle);
-
-        if ($response === false || $error !== '' || $status < 200 || $status >= 300) {
-            $responseBody = is_string($response) ? substr($response, $headerSize) : '';
-            throw new RuntimeException('Supabase Storage respondió HTTP ' . $status . '. ' . $responseBody);
-        }
-        return [substr((string) $response, $headerSize), $responseType];
     }
 }

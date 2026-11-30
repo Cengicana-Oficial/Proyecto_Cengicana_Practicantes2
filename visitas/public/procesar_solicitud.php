@@ -91,9 +91,9 @@ if (!$esMuseoDirecto) {
                 return $celda !== '';
             })));
             $nombreFila = preg_replace('/^\xEF\xBB\xBF/', '', $nombreFila) ?? $nombreFila;
-            // Excel suele guardar los CSV como Windows-1252/ANSI. Supabase
+            // Excel suele guardar los CSV como Windows-1252/ANSI. La base
             // espera UTF-8, por lo que convertimos solo las filas que no sean
-            // UTF-8 válidas antes de enviarlas a PostgreSQL.
+            // UTF-8 válidas antes de guardarlas.
             if (!mb_check_encoding($nombreFila, 'UTF-8')) {
                 $nombreFila = mb_convert_encoding($nombreFila, 'UTF-8', 'Windows-1252');
             }
@@ -720,18 +720,17 @@ HTML;
     
     $mail->send();
     
-    // Obtener un contacto administrador desde los perfiles de Supabase.
-    // Ya no se depende de la antigua base usuarios_menu de Aiven.
+    // Aviso al Coordinador de Visitas (rol del modulo en la central de usuarios).
     $emailAdmin = null;
     try {
-        $stmtEmailAdmin = $conn->prepare("
-            SELECT p.email, p.full_name
-            FROM public.profiles p
-            WHERE p.role = 'admin'::public.app_role
-              AND p.account_status = 'active'::public.user_account_status
-              AND p.is_active = true
-              AND p.email IS NOT NULL
-            ORDER BY p.created_at
+        $connUsuarios = Conexion::conectarUsuariosMenu();
+        $stmtEmailAdmin = $connUsuarios->prepare("
+            SELECT u.correo
+            FROM cengisalas_module_access a
+            INNER JOIN usuarios u ON u.id = a.usuario_id
+            WHERE a.module_code = 'visitas' AND a.role_code IN ('coordinador_visitas', 'admin')
+              AND u.correo IS NOT NULL AND u.correo <> ''
+            ORDER BY a.role_code = 'coordinador_visitas' DESC, u.id
             LIMIT 1
         ");
 

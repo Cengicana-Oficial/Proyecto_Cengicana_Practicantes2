@@ -29,3 +29,7 @@ sistema_de_solicitudes/uploads/**
 !sistema_de_solicitudes/uploads/.gitkeep
 # Respaldos de la base que genera deploy/mysql/actualizar-bd.sh (datos reales)
 respaldos
+# Adjuntos de Visitas: en produccion se montan desde uploads/visitas.
+visitas/uploads
+Pruebas/outputs
+Pruebas/attendance_work

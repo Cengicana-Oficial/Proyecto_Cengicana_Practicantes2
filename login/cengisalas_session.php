@@ -5,7 +5,6 @@ require_once __DIR__ . '/config/session.php';
 cengi_session_start();
 require_once __DIR__ . '/config/conexion.php';
 require_once __DIR__ . '/config/cengisalas_access.php';
-require_once __DIR__ . '/config/cengisalas_supabase.php';
 
 header('Content-Type: application/json; charset=utf-8');
 header('Cache-Control: no-store, private');
@@ -42,35 +41,14 @@ try {
         cengisalas_session_error(403, 'Tu cuenta no tiene acceso a CengiSalas.');
     }
 
-    // La identidad y el permiso proceden del portal. Supabase recibe solo
-    // una sesión técnica para que sus políticas de datos sigan funcionando.
-    session_write_close();
-    $link = cengisalas_admin_request('POST', '/auth/v1/admin/generate_link', [
-        'type' => 'magiclink',
-        'email' => strtolower((string) $user['correo']),
-    ]);
-    $profileId = (string) ($link['id'] ?? $link['user']['id'] ?? '');
-    $tokenHash = (string) ($link['properties']['hashed_token'] ?? $link['hashed_token'] ?? '');
-    if ($profileId === '' || $tokenHash === '') {
-        throw new RuntimeException('No se pudo preparar la sesión de datos.');
-    }
-    cengisalas_sync_profile(cengisalas_pg(), $profileId, $user, $access, $superadmin);
-    $verified = cengisalas_admin_request('POST', '/auth/v1/verify', [
-        'type' => 'email',
-        'token_hash' => $tokenHash,
-    ]);
-    if (($verified['user']['id'] ?? null) !== $profileId
-        || empty($verified['access_token']) || empty($verified['refresh_token'])) {
-        throw new RuntimeException('La sesión de datos no corresponde a la cuenta del portal.');
-    }
+    // La identidad y el permiso proceden del portal; los datos de CengiSalas los sirve
+    // cengisalas/api/ con esta misma sesion (sin tokens en el navegador).
     echo json_encode([
         'allowed' => true,
         'portal_user_id' => $portalUserId,
         'role' => $access['salas'],
         'superadmin' => $superadmin,
-        'user_id' => $profileId,
-        'access_token' => $verified['access_token'],
-        'refresh_token' => $verified['refresh_token'],
+        'user_id' => (string) $portalUserId,
     ], JSON_THROW_ON_ERROR);
 } catch (Throwable $error) {
     error_log('CengiSalas portal session: ' . $error->getMessage());

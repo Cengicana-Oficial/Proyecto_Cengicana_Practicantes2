@@ -4,7 +4,6 @@ require_once __DIR__ . '/config/session.php';
 cengi_session_start();
 require_once __DIR__ . '/config/conexion.php';
 require_once __DIR__ . '/config/visitas_access.php';
-require_once __DIR__ . '/config/cengisalas_supabase.php';
 header('Cache-Control: no-store, private');
 if (empty($_SESSION['id_usuario'])) {
     header('Location: login.php');
@@ -18,22 +17,8 @@ try {
         exit('No tienes acceso asignado a Visitas.');
     }
     session_write_close();
-    $link = cengisalas_admin_request('POST', '/auth/v1/admin/generate_link', [
-        'type' => 'magiclink', 'email' => strtolower($user['correo']),
-    ]);
-    $profileId = (string) ($link['id'] ?? $link['user']['id'] ?? '');
-    $tokenHash = (string) ($link['properties']['hashed_token'] ?? $link['hashed_token'] ?? '');
-    if ($profileId === '' || $tokenHash === '') throw new RuntimeException('No se pudo preparar la sesión.');
-    $superadmin = (int) $user['es_superadmin'] === 1;
-    cengisalas_sync_profile(cengisalas_pg(), $profileId, $user,
-        cengisalas_user_access($db, (int) $user['id'], $superadmin), $superadmin);
-    cengisalas_apply_visitas_role(cengisalas_pg(), $profileId, $user['role_code']);
-    $verified = cengisalas_admin_request('POST', '/auth/v1/verify', [
-        'type' => 'email', 'token_hash' => $tokenHash,
-    ]);
-    if (($verified['user']['id'] ?? '') !== $profileId || empty($verified['access_token'])) {
-        throw new RuntimeException('La identidad no coincide con la cuenta del portal.');
-    }
+    // Visitas valida la identidad del portal en cada peticion (visitas/config/session_namespace.php).
+    $profileId = (string) $user['id'];
     session_name('CENGISALAS_VISIT');
     session_id($_COOKIE['CENGISALAS_VISIT'] ?? '');
     cengi_session_start();
@@ -42,7 +27,6 @@ try {
         'portal_user_id' => (int) $user['id'],
         'cengisalas_authenticated' => true,
         'cengisalas_user_id' => $profileId,
-        'cengisalas_access_token' => $verified['access_token'],
         'cengisalas_last_activity' => time(),
         'id_usuario' => $profileId,
         'rol' => $user['role_code'],

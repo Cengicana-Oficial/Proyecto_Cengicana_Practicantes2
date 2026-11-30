@@ -224,7 +224,7 @@ function pago_datetime($value): string
         <div class="pay-flash <?= ($flash['type'] ?? '') === 'ok' ? 'ok' : 'error' ?>" role="status"><?= visitas_ui_escape($flash['message'] ?? '') ?></div>
     <?php endif; ?>
     <?php if ($canManage && !$hasDetails): ?>
-        <div class="pay-flash warn" role="note">Para registrar el monto pagado y observaciones falta aplicar la migración <b>40_visit_payment_details.sql</b> en Supabase. Mientras tanto solo se puede marcar el pago como pagado o pendiente.</div>
+        <div class="pay-flash warn" role="note">Para registrar el monto pagado y observaciones falta aplicar la migración de la base (<code>deploy/mysql/actualizar-bd.sh</code>). Mientras tanto solo se puede marcar el pago como pagado o pendiente.</div>
     <?php endif; ?>
 
     <section class="pay-summary" aria-label="Resumen de pagos">

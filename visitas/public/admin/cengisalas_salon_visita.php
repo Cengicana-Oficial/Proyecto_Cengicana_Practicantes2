@@ -13,58 +13,11 @@ function room_respond(array $payload, int $status = 200): void
     exit;
 }
 
-function supabase_settings(): array
-{
-    $configPath = dirname(__DIR__, 3) . '/cengisalas/supabase-config.js';
-    $config = is_file($configPath) ? (string) file_get_contents($configPath) : '';
-    preg_match("/url:\s*'([^']+)'/", $config, $urlMatch);
-    preg_match("/publishableKey:\s*'([^']+)'/", $config, $keyMatch);
-    return [rtrim((string) ($urlMatch[1] ?? ''), '/'), (string) ($keyMatch[1] ?? '')];
-}
-
-function supabase_call(string $path, array $payload): mixed
-{
-    [$url, $apiKey] = supabase_settings();
-    $token = (string) ($_SESSION['cengisalas_access_token'] ?? $apiKey);
-    if ($url === '' || $apiKey === '') {
-        throw new RuntimeException('No se encontro la configuracion de CengiSalas.');
-    }
-    if (!function_exists('curl_init')) {
-        throw new RuntimeException('La extension cURL de PHP no esta habilitada.');
-    }
-
-    $handle = curl_init($url . '/rest/v1/' . ltrim($path, '/'));
-    // PostgREST espera un objeto JSON para una RPC sin argumentos. Enviar []
-    // provoca un 400 aunque la función exista y tenga permisos.
-    $requestBody = $payload === [] ? new stdClass() : $payload;
-    curl_setopt_array($handle, [
-        CURLOPT_RETURNTRANSFER => true,
-        CURLOPT_POST => true,
-        CURLOPT_POSTFIELDS => json_encode($requestBody, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES),
-        CURLOPT_HTTPHEADER => [
-            'apikey: ' . $apiKey,
-            'Authorization: Bearer ' . $token,
-            'Content-Type: application/json',
-            'Accept: application/json',
-        ],
-        CURLOPT_CONNECTTIMEOUT => 8,
-        CURLOPT_TIMEOUT => 20,
-        CURLOPT_SSL_VERIFYPEER => true,
-    ]);
-    $body = curl_exec($handle);
-    $status = (int) curl_getinfo($handle, CURLINFO_HTTP_CODE);
-    $curlError = curl_error($handle);
-    curl_close($handle);
-    if ($body === false || $curlError !== '') {
-        throw new RuntimeException('No fue posible comunicarse con CengiSalas.');
-    }
-    $decoded = json_decode((string) $body, true);
-    if ($status < 200 || $status >= 300) {
-        $message = is_array($decoded) ? (string) ($decoded['message'] ?? $decoded['error_description'] ?? '') : '';
-        throw new RuntimeException($message !== '' ? $message : 'CengiSalas rechazo la operacion.');
-    }
-    return $decoded;
-}
+// CengiSalas vive en la misma instalacion (base cengi_salas): se usan sus funciones PHP
+// directamente, con las mismas validaciones de disponibilidad y capacidad que su API.
+require_once dirname(__DIR__, 3) . '/cengisalas/api/_lib/base.php';
+require_once dirname(__DIR__, 3) . '/cengisalas/api/_lib/reservas.php';
+require_once dirname(__DIR__, 3) . '/cengisalas/api/_lib/rpc.php';
 
 function local_timestamp(string $date, string $time): string
 {
@@ -98,9 +51,6 @@ if ($requestId <= 0 || !preg_match('/^\d{2}:\d{2}$/', $endTime)) {
 
 try {
     $conn = Conexion::conectar();
-    // El módulo de visitas comparte la misma base de datos PostgreSQL de
-    // CengiSalas.  No uses GROUP_CONCAT (sintaxis MySQL) aquí: cuando el
-    // controlador es pgsql la expresión equivalente es STRING_AGG.
     $areasAggregate = Conexion::groupConcat(
         'COALESCE(aia.nombre_area, ai.nombre_area)',
         true,
@@ -136,10 +86,10 @@ try {
     $startsAt = local_timestamp((string) $visit['fecha_visita'], $startTime);
     $endsAt = local_timestamp((string) $visit['fecha_visita'], $endTime);
 
-    $availability = supabase_call('rpc/get_public_space_availability_by_occurrence', [
+    $availability = rpc_get_public_space_availability_by_occurrence([
         'p_occurrences' => [['starts_at' => $startsAt, 'ends_at' => $endsAt]],
     ]);
-    $catalogs = supabase_call('rpc/get_public_request_catalogs', []);
+    $catalogs = json_decode(json_encode(rpc_get_public_request_catalogs([])), true);
     $availableSpaces = is_array($availability) && isset($availability[0]['spaces'])
         ? $availability[0]['spaces'] : [];
 
@@ -244,29 +194,23 @@ try {
     }
 
     $description = 'Visita de ' . $visit['nombre_institucion'] . '. Areas: ' . ($visit['areas'] ?: 'No indicadas') . '.';
-    $requestCode = supabase_call('rpc/create_external_meeting_request', [
-        'p_contact_name' => (string) $visit['nombre_solicitante'],
-        'p_contact_email' => (string) $visit['correo'],
-        'p_contact_phone' => (string) $visit['telefono'],
-        'p_organization_id' => (int) $organization['id'],
-        'p_title' => 'Visita - ' . (string) $visit['nombre_institucion'],
-        'p_description' => $description,
-        'p_meeting_type_id' => (int) $meetingType['id'],
-        'p_configuration_type_id' => $configurationId,
-        'p_attendees' => (int) $visit['cantidad_visitantes'],
-        'p_occurrences' => [[
-            'space_id' => $spaceId,
-            'configuration_type_id' => $configurationId,
-            'starts_at' => $startsAt,
-            'ends_at' => $endsAt,
-        ]],
-        'p_recurrence_type' => 'none',
-        'p_recurrence_end_date' => null,
-        'p_observations' => 'Generada desde la solicitud de visita #' . $requestId,
-        'p_website' => '',
-        'p_refreshment_ids' => [],
-    ]);
-    $requestCode = is_string($requestCode) ? $requestCode : (string) $requestCode;
+    $requestCode = cs_tx(function () use ($visit, $organization, $meetingType, $description, $configurationId, $spaceId, $startsAt, $endsAt, $requestId) {
+        $contacto = (string) $visit['nombre_solicitante'];
+        [$meetingId, $codigo] = cs_create_request_core([
+            'requested_by' => null, 'requester_name' => $contacto, 'requester_email' => (string) $visit['correo'],
+            'organization_id' => (int) $organization['id'], 'department_id' => null, 'actor_role' => 'user', 'source' => 'public',
+            'contact_name' => $contacto, 'contact_email' => (string) $visit['correo'], 'contact_phone' => (string) $visit['telefono'],
+            'title' => 'Visita - ' . (string) $visit['nombre_institucion'], 'description' => $description,
+            'meeting_type_id' => (int) $meetingType['id'], 'configuration_type_id' => $configurationId,
+            'attendees' => (int) $visit['cantidad_visitantes'],
+            'occurrences' => cs_parse_occurrences([[
+                'space_id' => $spaceId, 'configuration_type_id' => $configurationId, 'starts_at' => $startsAt, 'ends_at' => $endsAt,
+            ]]),
+            'recurrence_type' => 'none', 'recurrence_end_date' => null, 'refreshment_ids' => [],
+            'observations' => 'Generada desde la solicitud de visita #' . $requestId,
+        ]);
+        return $codigo;
+    });
 
     $save = $conn->prepare(
         'INSERT INTO solicitud_reservas_cengisalas
@@ -279,6 +223,14 @@ try {
     ]);
 
     room_respond(['success' => true, 'request_code' => $requestCode]);
-} catch (Throwable $error) {
+} catch (CsError $error) {
     room_respond(['success' => false, 'error' => $error->getMessage()], 422);
+} catch (PDOException $error) {
+    error_log('Visitas - salon CengiSalas: ' . $error->getMessage());
+    room_respond(['success' => false, 'error' => 'No fue posible consultar CengiSalas. Intenta nuevamente.'], 503);
+} catch (RuntimeException $error) {
+    room_respond(['success' => false, 'error' => $error->getMessage()], 422);
+} catch (Throwable $error) {
+    error_log('Visitas - salon CengiSalas: ' . $error->getMessage());
+    room_respond(['success' => false, 'error' => 'No fue posible consultar CengiSalas. Intenta nuevamente.'], 503);
 }

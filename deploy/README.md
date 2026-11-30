@@ -19,8 +19,11 @@ los contenedores.
 
 ## Iniciar o actualizar
 
+En desarrollo se agrega `docker-compose.dev.yml`, que monta el codigo del repo sin
+reconstruir la imagen (no usarlo en el servidor; produccion sigue `deploy/PRODUCCION.md`):
+
 ```powershell
-docker compose -f docker-compose.prod.yml up -d --build --wait --wait-timeout 180
+docker compose -f docker-compose.prod.yml -f docker-compose.dev.yml up -d --build --wait --wait-timeout 180
 docker compose -f docker-compose.prod.yml exec -T -u www-data sigec php artisan migrate --force
 ```
 
@@ -36,30 +39,16 @@ El esquema de los otros modulos se crea con `deploy/mysql/init` unicamente
 cuando el volumen de MySQL esta vacio. Los cambios posteriores en esos SQL
 requieren aplicar sus migraciones correspondientes a la base existente.
 
-Para instalar los roles de CengiSalas en otra maquina que ya tenga la
-integracion con Supabase, ejecutar:
-
-```powershell
-docker compose -f docker-compose.prod.yml exec -T app php deploy/migrate_cengisalas_manager.php --apply
-```
-
-Despues, ejecutar una vez en el editor SQL de Supabase
-`cengisalas/database/supabase/38_salas_role_presets.sql`. El archivo solo
-actualiza los perfiles de CengiSalas; no modifica los roles de Visitas.
+CengiSalas (base `cengi_salas`) y Visitas (base `cengi_visitas`) usan este mismo MySQL.
+En una base existente, sus tablas las aplica `deploy/mysql/actualizar-bd.sh`
+(`init/71`, `72` y `73`).
 
 Un administrador de CengiSalas entra a Administracion > Roles y permisos,
 elige un usuario registrado en el portal de Modulos y asigna uno de tres
-perfiles fijos: Usuario estandar (cuatro opciones de Principal), Gestor
-(Principal, Solicitudes pago y Reporteria) o Administrador (panel completo).
-Los superadministradores del portal mantienen acceso completo y no se editan
-desde esa pantalla. Los permisos individuales antiguos ya no se aplican.
-
-En Administracion > Usuarios de CengiSalas, un administrador tambien puede
-crear una cuenta nueva. La cuenta se registra en el portal de Modulos con un
-rol base dedicado sin permisos globales y solo la asignacion `CengiSalas` en
-`usuario_modulo`. El rol elegido (Estandar, Gestor o Administrador) se guarda
-para CengiSalas; cualquier otro modulo debe asignarlo despues un
-superadministrador del portal. El alta no envia la contrasena por correo.
+perfiles fijos: Usuario estandar, Gestor (Principal, Solicitudes pago y
+Reporteria) o Administrador (panel completo). Los superadministradores del
+portal mantienen acceso completo y no se editan desde esa pantalla. Las cuentas
+nuevas se crean en Administracion > Usuarios del portal.
 
 ## Estado, registros y parada
 
@@ -95,4 +84,4 @@ docker compose -f docker-compose.prod.yml exec -T -u www-data sigec php artisan 
 
 ## Visitas independiente
 
-Visitas vive en `visitas/` y comparte las cuentas del portal. Aplicar `php deploy/migrate_visitas.php --apply` después de la migración de acceso de CengiSalas para consolidar los registros anteriores. El panel de roles está en `/login/visitas_roles.php`. Ver [instalación, roles y pruebas](../visitas/README.md).
+Visitas vive en `visitas/` y comparte las cuentas del portal. Aplicar `php deploy/migrate_visitas.php --apply` después de `deploy/mysql/actualizar-bd.sh` para consolidar los registros anteriores. El panel de roles está en `/login/visitas_roles.php`. Ver [instalación, roles y pruebas](../visitas/README.md).
