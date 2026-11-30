@@ -82,6 +82,13 @@ function cengi_enviar_correo_smtp(
 
     $env = cengicursos_env();
 
+    // La configuracion del portal (Administracion > Correo (SMTP)) gana sobre el .env.
+    if (is_file($smtpCentral = __DIR__ . '/../login/config/smtp_central.php')) {
+        require_once $smtpCentral;
+        $env = cengi_smtp_sobre_env($env);
+    }
+    $smtpCifrado = strtolower((string) ($env['MAIL_ENCRYPTION'] ?? 'tls'));
+
     $smtpHost = $env['MAIL_HOST'] ?? 'mail.smtp2go.com';
     $smtpPort = (int) ($env['MAIL_PORT'] ?? 2525);
     $smtpUser = $env['MAIL_USERNAME'] ?? '';
@@ -120,7 +127,8 @@ function cengi_enviar_correo_smtp(
             $mail->Username = $smtpUser;
             $mail->Password = $smtpPassword;
 
-            $mail->SMTPSecure = PHPMailer::ENCRYPTION_STARTTLS;
+            $mail->SMTPSecure = $smtpCifrado === 'ssl' ? PHPMailer::ENCRYPTION_SMTPS : ($smtpCifrado === 'none' ? '' : PHPMailer::ENCRYPTION_STARTTLS);
+            $mail->SMTPAutoTLS = $smtpCifrado !== 'none';
             $mail->Port = $smtpPort;
 
             $mail->CharSet = 'UTF-8';
