@@ -192,7 +192,7 @@ function biblioteca_enviar(PDO $pdo,array $u,array $d): string
         $r=biblioteca_fila($pdo,(int)($d['id'] ?? 0),true);
         if(!hash_equals(biblioteca_revision($pdo,$r),(string)($d['revision'] ?? '')))throw new RuntimeException('El documento cambió. Recarga antes de enviar.');
         $v=biblioteca_correo_datos($pdo,$u,$r,$d);
-        foreach(['MAIL_HOST','MAIL_USERNAME','MAIL_PASSWORD','MAIL_FROM_ADDRESS'] as $key)if(in_array(app_env_value($key),['','change-me'],true))throw new RuntimeException('Configura las credenciales SMTP en deploy/env/login.env. El correo no se ha enviado.');
+        foreach(['MAIL_HOST','MAIL_USERNAME','MAIL_PASSWORD','MAIL_FROM_ADDRESS'] as $key)if(in_array(app_env_value($key),['','change-me'],true))throw new RuntimeException('Configura el servidor de correo en el portal (Administración > Correo (SMTP)). El correo no se ha enviado.');
         directorio_dependencias();$mail=new \PHPMailer\PHPMailer\PHPMailer(true);$mail->isSMTP();$mail->Host=app_env_value('MAIL_HOST');$mail->Port=(int)app_env_value('MAIL_PORT','2525');$mail->SMTPAuth=true;$mail->Username=app_env_value('MAIL_USERNAME');$mail->Password=app_env_value('MAIL_PASSWORD');$mail->SMTPSecure=$mail->Port===465?'ssl':'tls';$mail->CharSet='UTF-8';$mail->Timeout=20;
         $mail->setFrom(app_env_value('MAIL_FROM_ADDRESS'),app_env_value('MAIL_FROM_NAME','CENGICAÑA'));
         foreach($v['destinatarios'] as $c)$mail->addBCC($c['email'],$c['nombre']);
