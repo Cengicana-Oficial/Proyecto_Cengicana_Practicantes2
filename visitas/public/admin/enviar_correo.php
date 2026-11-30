@@ -103,25 +103,23 @@ function enviarCorreo($destino, $asunto, $mensajeHTML)
     $mail = new PHPMailer(true);
 
     try {
-        $mailHost = $_ENV['MAIL_HOST'] ?? getenv('MAIL_HOST') ?: '';
-        $mailPort = $_ENV['MAIL_PORT'] ?? getenv('MAIL_PORT') ?: '';
-        $mailUser = $_ENV['MAIL_USER'] ?? getenv('MAIL_USER') ?: '';
-        $mailPass = $_ENV['MAIL_PASS'] ?? getenv('MAIL_PASS') ?: '';
-        $mailName = $_ENV['MAIL_NAME'] ?? getenv('MAIL_NAME') ?: 'CENGICAÑA';
+        // Portal (Administracion > Correo (SMTP)) o, si no esta activo, el .env.
+        $smtp = Conexion::mail();
 
-        if ($mailHost === '' || $mailPort === '' || $mailUser === '' || $mailPass === '') {
+        if ($smtp['host'] === '' || $smtp['port'] === '' || $smtp['user'] === '' || $smtp['pass'] === '') {
             return false;
         }
 
         $mail->isSMTP();
-        $mail->Host       = $mailHost;
+        $mail->Host       = $smtp['host'];
         $mail->SMTPAuth   = true;
-        $mail->Username   = $mailUser;
-        $mail->Password   = $mailPass;
-        $mail->SMTPSecure = PHPMailer::ENCRYPTION_STARTTLS;
-        $mail->Port       = (int) $mailPort;
+        $mail->Username   = $smtp['user'];
+        $mail->Password   = $smtp['pass'];
+        $mail->SMTPSecure = $smtp['secure'];
+        $mail->SMTPAutoTLS = $smtp['secure'] !== '';
+        $mail->Port       = (int) $smtp['port'];
 
-        $mail->setFrom($mailUser, $mailName);
+        $mail->setFrom($smtp['from'], $smtp['name']);
         $mail->addAddress($destino);
 
         // Validar que el logo existe

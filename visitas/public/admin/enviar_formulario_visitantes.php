@@ -78,24 +78,22 @@ try {
     $time = htmlspecialchars(substr((string) $request['hora_visita'], 0, 5), ENT_QUOTES, 'UTF-8');
     $safeLink = htmlspecialchars($link, ENT_QUOTES, 'UTF-8');
 
-    $host = trim((string) ($_ENV['MAIL_HOST'] ?? getenv('MAIL_HOST') ?: ''));
-    $port = (int) ($_ENV['MAIL_PORT'] ?? getenv('MAIL_PORT') ?: 0);
-    $user = trim((string) ($_ENV['MAIL_USER'] ?? getenv('MAIL_USER') ?: ''));
-    $pass = (string) ($_ENV['MAIL_PASS'] ?? getenv('MAIL_PASS') ?: '');
-    $mailName = (string) ($_ENV['MAIL_NAME'] ?? getenv('MAIL_NAME') ?: 'CENGICAÑA');
-    if ($host === '' || $port <= 0 || $user === '' || $pass === '') {
+    $smtp = Conexion::mail();
+    $port = (int) $smtp['port'];
+    if ($smtp['host'] === '' || $port <= 0 || $smtp['user'] === '' || $smtp['pass'] === '') {
         $json(false, 'La configuración SMTP no está completa.', 500);
     }
 
     $mail = new PHPMailer(true);
     $mail->isSMTP();
-    $mail->Host = $host;
+    $mail->Host = $smtp['host'];
     $mail->SMTPAuth = true;
-    $mail->Username = $user;
-    $mail->Password = $pass;
-    $mail->SMTPSecure = PHPMailer::ENCRYPTION_STARTTLS;
+    $mail->Username = $smtp['user'];
+    $mail->Password = $smtp['pass'];
+    $mail->SMTPSecure = $smtp['secure'];
+    $mail->SMTPAutoTLS = $smtp['secure'] !== '';
     $mail->Port = $port;
-    $mail->setFrom($user, $mailName);
+    $mail->setFrom($smtp['from'], $smtp['name']);
     $mail->addAddress((string) $request['correo'], (string) $request['nombre_solicitante']);
     $mail->isHTML(true);
     $mail->CharSet = 'UTF-8';

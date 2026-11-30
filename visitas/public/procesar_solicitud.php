@@ -317,13 +317,8 @@ try {
         }
     }
 
-    $mailConfig = [
-        'host' => $_ENV['MAIL_HOST'] ?? getenv('MAIL_HOST') ?: '',
-        'port' => $_ENV['MAIL_PORT'] ?? getenv('MAIL_PORT') ?: '',
-        'user' => $_ENV['MAIL_USER'] ?? getenv('MAIL_USER') ?: '',
-        'pass' => $_ENV['MAIL_PASS'] ?? getenv('MAIL_PASS') ?: '',
-        'name' => $_ENV['MAIL_NAME'] ?? getenv('MAIL_NAME') ?: 'CENGICAÑA',
-    ];
+    // Portal (Administracion > Correo (SMTP)) o, si no esta activo, el .env.
+    $mailConfig = Conexion::mail();
 
     if ($mailConfig['host'] === '' || $mailConfig['port'] === '' || $mailConfig['user'] === '' || $mailConfig['pass'] === '') {
         throw new RuntimeException('La solicitud fue guardada, pero el correo no está configurado.');
@@ -710,10 +705,11 @@ HTML;
     $mail->SMTPAuth   = true;
     $mail->Username   = $mailConfig['user'];
     $mail->Password   = $mailConfig['pass'];
-    $mail->SMTPSecure = PHPMailer::ENCRYPTION_STARTTLS;
+    $mail->SMTPSecure = $mailConfig['secure'];
+    $mail->SMTPAutoTLS = $mailConfig['secure'] !== '';
     $mail->Port       = (int) $mailConfig['port'];
- 
-    $mail->setFrom($mailConfig['user'], $mailConfig['name']);
+
+    $mail->setFrom($mailConfig['from'], $mailConfig['name']);
     $mail->addAddress($correo, $nombre);
  
     $mail->isHTML(true);

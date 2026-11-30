@@ -216,6 +216,44 @@ class Conexion {
         return self::env($key, $default);
     }
 
+    /**
+     * Datos SMTP: los de Administracion > Correo (SMTP) del portal si estan activos
+     * (login/config/smtp_central.php); si no, MAIL_HOST/MAIL_PORT/MAIL_USER/MAIL_PASS/MAIL_NAME
+     * del .env del modulo. 'from' es el remitente (antes era siempre el usuario SMTP).
+     */
+    public static function mail(): array {
+        self::cargarEnv();
+        $central = dirname(__DIR__, 2) . '/login/config/smtp_central.php';
+        if (is_file($central)) {
+            require_once $central;
+            $config = cengi_smtp_config();
+            if ($config !== null) {
+                return [
+                    'host' => $config['host'],
+                    'port' => (string) $config['port'],
+                    'user' => $config['username'],
+                    'pass' => $config['password'],
+                    'name' => $config['from_name'],
+                    'from' => $config['from_address'],
+                    'secure' => cengi_smtp_secure($config['encryption'], $config['port']),
+                ];
+            }
+        }
+
+        $user = trim((string) self::env('MAIL_USER', ''));
+        $from = trim((string) self::env('MAIL_FROM_ADDRESS', ''));
+
+        return [
+            'host' => trim((string) self::env('MAIL_HOST', '')),
+            'port' => trim((string) self::env('MAIL_PORT', '')),
+            'user' => $user,
+            'pass' => (string) self::env('MAIL_PASS', ''),
+            'name' => (string) (self::env('MAIL_NAME', '') ?: 'CENGICAÑA'),
+            'from' => filter_var($from, FILTER_VALIDATE_EMAIL) ? $from : $user,
+            'secure' => 'tls',
+        ];
+    }
+
     public static function groupConcat(string $expression, bool $distinct = false, ?string $orderBy = null): string {
         if (self::driver() === 'pgsql') {
             $distinctSql = $distinct ? 'distinct ' : '';

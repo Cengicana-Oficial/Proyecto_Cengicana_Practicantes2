@@ -44,24 +44,21 @@ function payment_public_url(string $token): string
 
 function payment_email(string $to, array $visit, string $url): bool
 {
-    $mailHost = (string) (Conexion::setting('MAIL_HOST', '') ?: '');
-    $mailPort = (string) (Conexion::setting('MAIL_PORT', '') ?: '');
-    $mailUser = (string) (Conexion::setting('MAIL_USER', '') ?: '');
-    $mailPass = (string) (Conexion::setting('MAIL_PASS', '') ?: '');
-    $mailName = (string) (Conexion::setting('MAIL_NAME', 'CENGICAÑA') ?: 'CENGICAÑA');
-    if ($mailHost === '' || $mailPort === '' || $mailUser === '' || $mailPass === '') {
+    $smtp = Conexion::mail();
+    if ($smtp['host'] === '' || $smtp['port'] === '' || $smtp['user'] === '' || $smtp['pass'] === '') {
         throw new RuntimeException('La configuración de correo no está completa.');
     }
 
     $mail = new PHPMailer(true);
     $mail->isSMTP();
-    $mail->Host = $mailHost;
+    $mail->Host = $smtp['host'];
     $mail->SMTPAuth = true;
-    $mail->Username = $mailUser;
-    $mail->Password = $mailPass;
-    $mail->SMTPSecure = PHPMailer::ENCRYPTION_STARTTLS;
-    $mail->Port = (int) $mailPort;
-    $mail->setFrom($mailUser, $mailName);
+    $mail->Username = $smtp['user'];
+    $mail->Password = $smtp['pass'];
+    $mail->SMTPSecure = $smtp['secure'];
+    $mail->SMTPAutoTLS = $smtp['secure'] !== '';
+    $mail->Port = (int) $smtp['port'];
+    $mail->setFrom($smtp['from'], $smtp['name']);
     $mail->addAddress($to, (string) $visit['nombre_solicitante']);
     $mail->isHTML(true);
     $mail->CharSet = 'UTF-8';
