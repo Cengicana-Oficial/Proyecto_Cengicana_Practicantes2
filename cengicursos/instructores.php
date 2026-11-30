@@ -710,10 +710,15 @@ foreach ($paresCursoInstructorModulo as $par) {
     }
     $baseCurso = $cursoBasePorId[$cursoId];
     $instructorInfo = $instructoresPorId[$instructorId] ?? null;
-    // El enlace de evaluacion de CURSO COMPLETO para un instructor de modulo tambien se
-    // crea (ver cengi_curso_asegurar_enlaces_evaluacion()/cengi_asegurar_enlace_evaluacion_instructor()
-    // en curso_form_helpers.php), asi que se busca con la misma clave "curso-instructor-0"
-    // (curso_modulo_id NULL) que usa $enlacesPorClave para la fila principal.
+    // Un instructor de modulo ya no recibe enlace de curso completo (solo si el Aula lo
+    // crea): sin el, se usa el enlace de su primer modulo en el curso.
+    $tokenEvaluacion = $enlacesPorClave["{$cursoId}-{$instructorId}-0"] ?? null;
+    foreach ($modulosPorModuloId as $moduloIdEnlace => $moduloEnlace) {
+        if ($tokenEvaluacion !== null) break;
+        if ((int) $moduloEnlace['curso_id'] === $cursoId && isset($moduloEnlace['instructores_propios'][$instructorId])) {
+            $tokenEvaluacion = $enlacesPorClave["{$cursoId}-{$instructorId}-{$moduloIdEnlace}"] ?? null;
+        }
+    }
     $edicionesModulo[] = [
         'categoria' => $baseCurso['categoria'],
         'curso_id' => $cursoId,
