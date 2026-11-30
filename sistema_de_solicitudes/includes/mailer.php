@@ -12,8 +12,9 @@ declare(strict_types=1);
  * Nunca se avisa al usuario que hizo la accion.
  *
  * Que se envia se edita en la vista "Correos" (tabla `configuracion_correo`); cada
- * envio queda en `correo_registro`. Usa el SMTP2GO de la plataforma (MAIL_* de
- * login/.env, leido por app_env_value()) y el PHPMailer instalado en login/vendor.
+ * envio queda en `correo_registro`. Usa el servidor SMTP del portal (Administracion >
+ * Correo (SMTP), login/config/smtp_central.php) o, si no esta activo, los MAIL_* de
+ * login/.env, ambos via app_env_value(), y el PHPMailer instalado en login/vendor.
  * SOLICITUDES_CORREO_ACTIVO=0 en el .env apaga todo sin importar la pantalla.
  * Un fallo de correo nunca interrumpe la solicitud.
  */
@@ -129,7 +130,7 @@ function send_request_mail(PDO $pdo, string $type, string $code, string $to, str
     if (!is_file($autoload)) {
         $error = 'Falta login/vendor (PHPMailer).';
     } elseif (($from = mail_smtp_sender()) === '') {
-        $error = 'Configuracion SMTP incompleta (MAIL_USERNAME, MAIL_PASSWORD o MAIL_FROM_ADDRESS).';
+        $error = 'Configuracion SMTP incompleta: configurala en el portal (Administracion > Correo (SMTP)).';
     } else {
         require_once $autoload;
         for ($attempt = 1; $attempt <= 3; $attempt++) {
@@ -141,7 +142,9 @@ function send_request_mail(PDO $pdo, string $type, string $code, string $to, str
                 $mail->SMTPAuth = true;
                 $mail->Username = app_env_value('MAIL_USERNAME');
                 $mail->Password = app_env_value('MAIL_PASSWORD');
-                $mail->SMTPSecure = PHPMailer::ENCRYPTION_STARTTLS;
+                $cifrado = strtolower(app_env_value('MAIL_ENCRYPTION', 'tls'));
+                $mail->SMTPSecure = $cifrado === 'ssl' ? PHPMailer::ENCRYPTION_SMTPS : ($cifrado === 'none' ? '' : PHPMailer::ENCRYPTION_STARTTLS);
+                $mail->SMTPAutoTLS = $cifrado !== 'none';
                 $mail->CharSet = 'UTF-8';
                 $mail->setFrom($from, app_env_value('MAIL_FROM_NAME', 'CENGICANA'));
                 $mail->addAddress($to, $name);
