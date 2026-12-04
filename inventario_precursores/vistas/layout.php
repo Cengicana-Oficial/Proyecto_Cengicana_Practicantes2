@@ -9,7 +9,7 @@ foreach ($permitidas as $clave => $s) {
 }
 $rolEtiqueta = $user['es_superadmin'] === 1 ? 'Superadmin' : ($user['nombre_rol'] !== '' ? $user['nombre_rol'] : 'Sin rol');
 $tituloVista = $view === 'vale' ? 'Detalle del vale' : ($secciones[$view][0] ?? 'Inventario de precursores');
-$ubicacion = $user['lab_id'] > 0 ? 'Lab. ' . $user['lab_nombre'] : 'Bodega Central';
+$ubicacion = inv_ubicacion($user);
 $cssVer = static fn(string $f): int => (int) @filemtime(__DIR__ . '/../assets/css/' . $f);
 ?><!DOCTYPE html>
 <html lang="es">

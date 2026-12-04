@@ -261,6 +261,7 @@
     function poner(abierto) {
       side.classList.toggle('is-open', abierto);
       toggle.setAttribute('aria-expanded', abierto ? 'true' : 'false');
+      toggle.setAttribute('aria-label', abierto ? 'Cerrar menú' : 'Abrir menú');
     }
     toggle.addEventListener('click', function () { poner(!side.classList.contains('is-open')); });
     document.addEventListener('click', function (ev) {

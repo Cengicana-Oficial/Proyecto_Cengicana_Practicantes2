@@ -101,6 +101,16 @@ function inv_alcance_lab(array $usuario): int
     return $usuario['lab_id'] > 0 ? $usuario['lab_id'] : -1;
 }
 
+/** Ubicacion que se muestra al usuario, coherente con su alcance (AUD-2026-005/B-2). */
+function inv_ubicacion(array $usuario): string
+{
+    $alcance = inv_alcance_lab($usuario);
+    if ($alcance === 0) {
+        return 'Bodega Central';
+    }
+    return $alcance > 0 ? 'Lab. ' . $usuario['lab_nombre'] : 'Sin laboratorio asignado';
+}
+
 // ---------------------------------------------------------------- CSRF y mensajes
 
 function inv_csrf(): string

@@ -408,13 +408,17 @@ body.cengi-canvas {
 }
 
 @media (max-width: 1024px) {
+  /* Cerrado queda fuera del orden de tabulacion (visibility), no solo fuera de pantalla. */
   .cengi-sidebar {
     left: calc(var(--cengi-sidebar-width) * -1);
-    transition: left 0.2s ease;
+    visibility: hidden;
+    transition: left 0.2s ease, visibility 0s linear 0.2s;
   }
 
   .cengi-sidebar.is-open {
     left: 0;
+    visibility: visible;
+    transition: left 0.2s ease, visibility 0s;
     box-shadow: 18px 0 40px rgba(31, 35, 38, 0.35);
   }
 
@@ -488,7 +492,7 @@ body.cengi-canvas {
 
 .ini-tasks, .ini-flow { list-style:none; margin:0; padding:0; }
 .ini-task, .ini-step { display:flex; align-items:center; gap:12px; padding:12px 8px; margin:0 -8px; border-radius:10px; color:var(--ini-tinta); text-decoration:none; transition:background .15s ease; }
-.ini-task:hover, .ini-step:hover { background:var(--ini-verde-tinte); }
+a.ini-task:hover, .ini-step:hover { background:var(--ini-verde-tinte); }
 .ini-tasks li + li { border-top:1px solid var(--ini-gris-tinte); }
 .ini-task-num { flex:none; min-width:40px; height:40px; padding:0 8px; border-radius:10px; background:var(--ini-verde); color:var(--ini-tinta); font-family:'Space Grotesk', 'Inter', sans-serif; font-size:18px; font-weight:700; line-height:40px; text-align:center; }
 .ini-task.is-alerta .ini-task-num { background:var(--ini-naranja); }
@@ -497,7 +501,7 @@ body.cengi-canvas {
 .ini-task-text b, .ini-step-text b { display:block; font-size:14px; font-weight:600; }
 .ini-task-text small, .ini-step-text small { display:block; margin-top:2px; font-size:12.5px; color:var(--ini-texto-suave); }
 .ini-task-go { color:var(--ini-gris); }
-.ini-task:hover .ini-task-go { color:var(--ini-verde); }
+a.ini-task:hover .ini-task-go { color:var(--ini-verde); }
 
 .ini-empty { display:flex; align-items:center; gap:14px; padding:18px 4px 14px; color:var(--ini-texto-suave); font-size:13.5px; }
 .ini-empty .material-symbols-outlined { font-size:34px; color:var(--ini-verde); }
