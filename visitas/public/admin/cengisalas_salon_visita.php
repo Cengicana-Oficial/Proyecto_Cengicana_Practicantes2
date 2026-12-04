@@ -40,7 +40,7 @@ if (!is_array($payload)) {
 }
 if ($_SERVER['REQUEST_METHOD'] === 'POST'
     && !hash_equals((string) ($_SESSION['visits_csrf'] ?? ''), (string) ($payload['csrf'] ?? ''))) {
-    room_respond(['success' => false, 'error' => 'La sesion vencio. Actualiza la pagina.'], 419);
+    room_respond(['success' => false, 'error' => 'La sesion vencio. Actualiza la pagina.'], 403);
 }
 
 $requestId = (int) ($payload['request_id'] ?? 0);

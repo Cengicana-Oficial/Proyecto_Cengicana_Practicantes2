@@ -34,7 +34,7 @@ if (!is_array($payload)) {
     contact_respond(['success' => false, 'error' => 'Solicitud inválida.'], 400);
 }
 if (empty($_SESSION['visits_csrf']) || !hash_equals((string) $_SESSION['visits_csrf'], (string) ($payload['csrf'] ?? ''))) {
-    contact_respond(['success' => false, 'error' => 'La sesión venció. Actualiza la página.'], 419);
+    contact_respond(['success' => false, 'error' => 'La sesión venció. Actualiza la página.'], 403);
 }
 
 $action = (string) ($payload['action'] ?? '');

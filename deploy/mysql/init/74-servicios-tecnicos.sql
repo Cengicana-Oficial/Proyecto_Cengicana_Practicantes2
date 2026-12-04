@@ -1,3 +1,8 @@
+-- Servicios Tecnicos (Pruebas/): servicios, encuestas de satisfaccion y respuestas, mas los
+-- accesos del modulo, la metadata de seguimiento y ajustes (antes en un SQLite privado que no
+-- se aprovisionaba en produccion; AUD-2026-004/M-7). Idempotente: lo aplica actualizar-bd.sh.
+SET NAMES utf8mb4;
+
 CREATE DATABASE IF NOT EXISTS servicios_tecnicos
   CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
 
@@ -51,3 +56,23 @@ CREATE TABLE IF NOT EXISTS Respuestas (
     REFERENCES Encuestas (ID_Servicio_Tecnico) ON UPDATE CASCADE ON DELETE RESTRICT,
   CONSTRAINT chk_respuesta_puntuacion CHECK (Puntuacion BETWEEN 1 AND 5)
 ) ENGINE=InnoDB;
+
+-- Ajustes del modulo (clave/valor).
+CREATE TABLE IF NOT EXISTS settings (
+  name VARCHAR(100) NOT NULL PRIMARY KEY,
+  value TEXT NOT NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- Seguimiento, tokens de encuesta e historial por servicio (JSON).
+CREATE TABLE IF NOT EXISTS service_meta (
+  id VARCHAR(20) NOT NULL PRIMARY KEY,
+  value LONGTEXT NOT NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- Perfil de cada cuenta del portal (usuarios_menu.usuarios.id) en Servicios Tecnicos.
+CREATE TABLE IF NOT EXISTS user_access (
+  user_id INT NOT NULL PRIMARY KEY,
+  rol ENUM('admin','profesional') NOT NULL,
+  area VARCHAR(100) NOT NULL,
+  CONSTRAINT chk_user_access_area CHECK (rol = 'admin' OR (area <> '' AND area <> 'Todas'))
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;

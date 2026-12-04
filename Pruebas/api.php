@@ -36,7 +36,7 @@ try {
             $area = $role === 'profesional' ? clean($input,'area',100,true) : 'Todas';
             if ($role === 'profesional' && !in_array($area,module_areas(),true)) fail('Selecciona un área válida para el profesional.');
             if ($role === '') query(storage(),'DELETE FROM user_access WHERE user_id=?',[$id]);
-            else query(storage(),'INSERT INTO user_access(user_id,rol,area) VALUES (?,?,?) ON CONFLICT(user_id) DO UPDATE SET rol=excluded.rol,area=excluded.area',[$id,$role,$area]);
+            else storage_upsert('user_access','user_id',['user_id'=>$id,'rol'=>$role,'area'=>$area]);
         } elseif ($action === 'permission') {
             fail('Los permisos están definidos por los perfiles Admin y Profesional.',403);
         } elseif ($action === 'create' || $action === 'update') {

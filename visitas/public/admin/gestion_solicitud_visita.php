@@ -60,7 +60,7 @@ if (!is_array($payload)) {
     respond(['success' => false, 'error' => 'Solicitud invalida.'], 400);
 }
 if (!hash_equals((string) ($_SESSION['visits_csrf'] ?? ''), (string) ($payload['csrf'] ?? ''))) {
-    respond(['success' => false, 'error' => 'La sesion de revision vencio. Actualiza la pagina.'], 419);
+    respond(['success' => false, 'error' => 'La sesion de revision vencio. Actualiza la pagina.'], 403);
 }
 
 $action = (string) ($payload['action'] ?? '');

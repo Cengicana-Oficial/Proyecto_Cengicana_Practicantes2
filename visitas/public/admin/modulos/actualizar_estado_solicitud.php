@@ -11,8 +11,6 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && (empty($_SESSION['visits_csrf'])
     exit('La sesión de edición expiró.');
 }
 
-error_reporting(E_ALL);
-ini_set('display_errors', 1);
 
 /* verificar login */
 if (!isset($_SESSION['usuario'])) {

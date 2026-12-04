@@ -13,17 +13,35 @@ if (($_SESSION['tech_identity'] ?? null) !== ($_SESSION['id_usuario'] ?? null)) 
 $_SESSION['tech_identity'] = $_SESSION['id_usuario'] ?? null;
 $_SESSION['tech_csrf'] ??= bin2hex(random_bytes(24));
 
+// Accesos, seguimiento y ajustes del modulo. En produccion van en MySQL (servicios_tecnicos);
+// TECH_STORAGE_DIR conserva el SQLite solo para las pruebas automaticas (tests/).
+// Es una conexion propia: sus transacciones no se mezclan con las de primary().
 function storage(): PDO {
     static $db;
     if ($db) return $db;
-    $directory = getenv('TECH_STORAGE_DIR') ?: dirname(__DIR__, 2) . '/encuestas-private-' . substr(hash('sha256', __DIR__), 0, 10);
-    if (!is_dir($directory) && !mkdir($directory, 0700, true)) throw new RuntimeException('No se pudo preparar el almacenamiento.');
-    $db = new PDO('sqlite:' . $directory . '/gestion.sqlite', null, null, [PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION]);
-    $db->exec('PRAGMA busy_timeout=10000');
-    $db->exec('CREATE TABLE IF NOT EXISTS settings (name TEXT PRIMARY KEY, value TEXT NOT NULL)');
-    $db->exec('CREATE TABLE IF NOT EXISTS service_meta (id TEXT PRIMARY KEY, value TEXT NOT NULL)');
-    $db->exec("CREATE TABLE IF NOT EXISTS user_access (user_id INTEGER PRIMARY KEY, rol TEXT NOT NULL CHECK (rol IN ('admin','profesional')), area TEXT NOT NULL, CHECK (rol='admin' OR (area<>'' AND area<>'Todas')))");
-    return $db;
+    $directory = getenv('TECH_STORAGE_DIR');
+    if ($directory) {
+        if (!is_dir($directory) && !mkdir($directory, 0700, true)) throw new RuntimeException('No se pudo preparar el almacenamiento.');
+        $db = new PDO('sqlite:' . $directory . '/gestion.sqlite', null, null, [PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION]);
+        $db->exec('PRAGMA busy_timeout=10000');
+        $db->exec('CREATE TABLE IF NOT EXISTS settings (name TEXT PRIMARY KEY, value TEXT NOT NULL)');
+        $db->exec('CREATE TABLE IF NOT EXISTS service_meta (id TEXT PRIMARY KEY, value TEXT NOT NULL)');
+        $db->exec("CREATE TABLE IF NOT EXISTS user_access (user_id INTEGER PRIMARY KEY, rol TEXT NOT NULL CHECK (rol IN ('admin','profesional')), area TEXT NOT NULL, CHECK (rol='admin' OR (area<>'' AND area<>'Todas')))");
+        return $db;
+    }
+    require_once __DIR__ . '/Conexion.php';
+    return $db = tech_mysql();
+}
+/** Upsert compatible con MySQL y con el SQLite de pruebas. */
+function storage_upsert(string $table, string $key, array $row): void {
+    $columns = array_keys($row);
+    $marks = implode(',', array_fill(0, count($row), '?'));
+    $updates = array_filter($columns, fn($c) => $c !== $key);
+    $sql = "INSERT INTO $table(" . implode(',', $columns) . ") VALUES ($marks) ";
+    $sql .= storage()->getAttribute(PDO::ATTR_DRIVER_NAME) === 'sqlite'
+        ? "ON CONFLICT($key) DO UPDATE SET " . implode(',', array_map(fn($c) => "$c=excluded.$c", $updates))
+        : 'ON DUPLICATE KEY UPDATE ' . implode(',', array_map(fn($c) => "$c=VALUES($c)", $updates));
+    query(storage(), $sql, array_values($row));
 }
 function primary(): PDO {
     static $db;
@@ -31,8 +49,8 @@ function primary(): PDO {
     if (getenv('TECH_DB_DSN')) {
         $db = new PDO(getenv('TECH_DB_DSN'), getenv('TECH_DB_USER') ?: null, getenv('TECH_DB_PASSWORD') ?: null, [PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION]);
     } else {
-        require __DIR__ . '/Conexion.php';
-        $db = $conn;
+        require_once __DIR__ . '/Conexion.php';
+        $db = tech_mysql();
     }
     $db->setAttribute(PDO::ATTR_DEFAULT_FETCH_MODE, PDO::FETCH_ASSOC);
     return $db;
@@ -100,7 +118,7 @@ function meta(string $id): array {
     $raw = query(storage(), 'SELECT value FROM service_meta WHERE id=?', [$id])->fetchColumn();
     return $raw ? json_decode($raw, true, 512, JSON_THROW_ON_ERROR) : [];
 }
-function save_meta(string $id, array $value): void { query(storage(), 'INSERT INTO service_meta(id,value) VALUES (?,?) ON CONFLICT(id) DO UPDATE SET value=excluded.value', [$id, json_encode($value, JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR)]); }
+function save_meta(string $id, array $value): void { storage_upsert('service_meta', 'id', ['id' => $id, 'value' => json_encode($value, JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR)]); }
 function track(array &$m, string $action, string $detail, string $who): void {
     $m['track'][] = ['fecha'=>date('d/m/Y'), 'hora'=>date('H:i'), 'rol'=>$who, 'accion'=>$action, 'detalle'=>$detail];
 }

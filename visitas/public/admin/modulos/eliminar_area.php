@@ -10,11 +10,13 @@ if (!can_access('gestionar_areas')) {
 try {
     $conn = conexion::conectar();
 
-    if (!isset($_GET['id'])) {
-        die("ID no recibido");
+    // Solo por POST con token CSRF (lo valida config/auth.php); un enlace no puede borrar.
+    if ($_SERVER['REQUEST_METHOD'] !== 'POST' || !isset($_POST['id'])) {
+        http_response_code(405);
+        die("Operación no permitida.");
     }
 
-    $id = (int) $_GET['id'];
+    $id = (int) $_POST['id'];
 
     $stmt = $conn->prepare("
         DELETE FROM areas_interes
@@ -33,6 +35,8 @@ try {
     exit;
 
 } catch (PDOException $e) {
-    die("Error de conexión: " . $e->getMessage());
+    error_log('Visitas eliminar area: ' . $e->getMessage());
+    http_response_code(500);
+    die("No fue posible eliminar el área. Puede estar asignada a solicitudes.");
 }
 ?>

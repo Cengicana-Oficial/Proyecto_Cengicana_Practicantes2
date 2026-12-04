@@ -18,10 +18,11 @@
     <section class="tracking-intro">
       <p>SEGUIMIENTO DE SOLICITUDES</p>
       <h1>Consulta el proceso de aprobación</h1>
-      <span>Ingresa el código de referencia que recibiste al enviar la solicitud externa.</span>
+      <span>Ingresa el código de referencia y el correo de contacto que usaste al enviar la solicitud.</span>
     </section>
-    <form id="trackingForm" class="tracking-search code-only">
+    <form id="trackingForm" class="tracking-search">
       <label>Código de referencia<input id="trackingCode" autocomplete="off" autocapitalize="characters" maxlength="40" placeholder="Ej. 2026-001" required></label>
+      <label>Correo de contacto<input id="trackingEmail" type="email" autocomplete="email" maxlength="190" placeholder="correo@institucion.com" required></label>
       <button id="trackingSubmit" type="submit">Consultar solicitud <span>→</span></button>
       <p id="trackingError" role="alert"></p>
     </form>
@@ -53,6 +54,6 @@
   </main>
   <footer>Un sistema de Cengicaña · CengiSalas</footer>
   <script src="modules/salas/js/datos.js?v=20261204-1"></script>
-  <script src="modules/salas/js/seguimiento.js?v=20260817-3"></script>
+  <script src="modules/salas/js/seguimiento.js?v=20261204-1"></script>
 </body>
 </html>

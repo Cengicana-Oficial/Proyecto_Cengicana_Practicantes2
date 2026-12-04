@@ -21,7 +21,7 @@ if ($_SERVER['REQUEST_METHOD'] !== 'POST') {
     receipt_response(['success' => false, 'error' => 'Método no permitido.'], 405);
 }
 if (!hash_equals((string) ($_SESSION['visits_csrf'] ?? ''), (string) ($_POST['csrf'] ?? ''))) {
-    receipt_response(['success' => false, 'error' => 'La sesión venció. Actualiza la página.'], 419);
+    receipt_response(['success' => false, 'error' => 'La sesión venció. Actualiza la página.'], 403);
 }
 
 $requestId = (int) ($_POST['id_solicitud'] ?? 0);

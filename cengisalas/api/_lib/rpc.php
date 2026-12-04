@@ -226,15 +226,18 @@ function rpc_track_external_request(array $a): array
 {
     cs_rate_limit('seguimiento', 30, 600);
     $codigo = strtoupper(trim((string) ($a['p_request_code'] ?? '')));
-    if (!preg_match('/^[0-9]{4}-[0-9]{3,}$/', $codigo)) {
+    // El codigo es correlativo (AAAA-NNN): ademas se exige el correo de contacto de la
+    // solicitud para que no se puedan recorrer las de otras personas (AUD-2026-004/M-1).
+    $correo = strtolower(trim((string) ($a['p_contact_email'] ?? '')));
+    if (!preg_match('/^[0-9]{4}-[0-9]{3,}$/', $codigo) || $correo === '' || strlen($correo) > 190) {
         return ['found' => false];
     }
     $m = cs_one(
         "SELECT m.*,org.name AS org_name,mt.name AS type_name,ct.name AS conf_name FROM meetings m
            JOIN organizations org ON org.id=m.request_organization_id JOIN meeting_types mt ON mt.id=m.meeting_type_id
            JOIN configuration_types ct ON ct.id=m.configuration_type_id
-          WHERE m.request_source IN ('public','paid') AND UPPER(m.request_code)=? LIMIT 1",
-        [$codigo]
+          WHERE m.request_source IN ('public','paid') AND UPPER(m.request_code)=? AND LOWER(m.contact_email)=? LIMIT 1",
+        [$codigo, $correo]
     );
     if ($m === null) {
         return ['found' => false];

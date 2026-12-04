@@ -3,8 +3,6 @@ require_once("../../config/auth.php");
 require_login();
 require_once __DIR__ . '/../../config/presentation.php';
 
-error_reporting(E_ALL);
-ini_set('display_errors', 1);
 
 $conn = conexion::conectar();
 $modulo = $_GET['modulo'] ?? 'solicitudes';

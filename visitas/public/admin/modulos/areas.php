@@ -63,12 +63,10 @@ $areas = $stmt->fetchAll(PDO::FETCH_ASSOC);
                     ✏ Editar
                 </button>
 
-                <a
-                    class="btn-delete"
-                    href="modulos/eliminar_area.php?id=<?= $a['id_area'] ?>"
-                    onclick="return confirm('¿Desactivar área?')">
-                    🗑 Eliminar
-                </a>
+                <form method="post" action="modulos/eliminar_area.php" style="display:inline" onsubmit="return confirm('¿Desactivar área?')">
+                    <input type="hidden" name="id" value="<?= (int) $a['id_area'] ?>">
+                    <button type="submit" class="btn-delete">🗑 Eliminar</button>
+                </form>
             </td>
         </tr>
         <?php endforeach; ?>

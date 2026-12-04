@@ -25,7 +25,7 @@ en *Roles y permisos* dentro del módulo. Los superadministradores del portal ti
 completo. Las cuentas se crean en *Administración > Usuarios* del portal.
 
 Los formularios públicos y el tablero no requieren sesión; tienen límite de envíos por IP y
-correo, y el seguimiento limita las consultas por IP.
+correo. El seguimiento pide código y correo de contacto y limita las consultas por IP.
 
 ## Incluye
 
@@ -43,7 +43,7 @@ correo, y el seguimiento limita las consultas por IP.
 - Datos de contacto del responsable del salón: nombre, correo electrónico y teléfono.
 - Observaciones opcionales en solicitudes internas y externas, visibles en el detalle administrativo.
 - Formulario público para solicitar salones sin registrarse; cada solicitud queda pendiente de aprobación administrativa.
-- Seguimiento público estilo rastreo únicamente mediante un código corto, con avance y estado independiente para cada fecha recurrente.
+- Seguimiento público estilo rastreo con el código de referencia y el correo de contacto de la solicitud, con avance y estado independiente para cada fecha recurrente.
 - Clasificación por tipo: Reunión de Equipo de Trabajo, Comité o Visita.
 - Solicitud opcional de café, gaseosa, galletas y agua pura restringida a Cengicaña, tanto para cuentas registradas como en el formulario público.
 - Reuniones recurrentes semanales, quincenales, mensuales o con fechas específicas.

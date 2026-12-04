@@ -1,6 +1,4 @@
 <?php
-error_reporting(E_ALL);
-ini_set('display_errors', 1);
 
 require_once("../config/conexion.php");
 require_once("../config/VisitStorage.php");
@@ -12,6 +10,38 @@ $conn = conexion::conectar();
 
 if ($_SERVER['REQUEST_METHOD'] !== 'POST') {
     die("Acceso no permitido");
+}
+
+/* =========================
+   PROTECCION DEL FORMULARIO PUBLICO (AUD-2026-004/M-2)
+========================= */
+const VISITAS_MAX_POR_IP_HORA = 5;
+const VISITAS_MAX_POR_CORREO_HORA = 3;
+const VISITAS_MAX_VISITANTES = 500;
+
+// Campo trampa: invisible para las personas; los robots que llenan todo lo completan.
+if (trim((string) ($_POST['sitio_web'] ?? '')) !== '') {
+    header("Location: solicitud_visita.php?ok=1");
+    exit;
+}
+
+function visitas_limite_publico(PDO $conn, string $clave, int $maximo): bool
+{
+    $ventana = date('Y-m-d H:00:00');
+    $conn->prepare('INSERT INTO limites_publicos (clave, ventana, intentos) VALUES (?, ?, 1)
+                    ON DUPLICATE KEY UPDATE intentos = intentos + 1')->execute([$clave, $ventana]);
+    $stmt = $conn->prepare('SELECT intentos FROM limites_publicos WHERE clave = ? AND ventana = ?');
+    $stmt->execute([$clave, $ventana]);
+    if (random_int(1, 100) === 1) {
+        $conn->exec('DELETE FROM limites_publicos WHERE ventana < (NOW() - INTERVAL 1 DAY)');
+    }
+    return (int) $stmt->fetchColumn() <= $maximo;
+}
+
+$ipSolicitud = substr((string) ($_SERVER['REMOTE_ADDR'] ?? '0.0.0.0'), 0, 45);
+if (!visitas_limite_publico($conn, 'ip:' . $ipSolicitud, VISITAS_MAX_POR_IP_HORA)) {
+    http_response_code(429);
+    die("Se alcanzó el límite de solicitudes desde esta conexión. Intente nuevamente en una hora.");
 }
 
 /* =========================
@@ -45,8 +75,20 @@ if (
     die("Todos los campos son obligatorios.");
 }
 
-if (!filter_var($correo, FILTER_VALIDATE_EMAIL)) {
+if (!filter_var($correo, FILTER_VALIDATE_EMAIL) || strlen($correo) > 150) {
     die("Correo electrónico inválido.");
+}
+
+if (mb_strlen($nombre) > 150 || mb_strlen($institucion) > 200 || mb_strlen($telefono) > 30
+    || !preg_match('/^\d{4}-\d{2}-\d{2}$/', $fecha) || !preg_match('/^\d{2}:\d{2}(:\d{2})?$/', $hora)
+    || !ctype_digit((string) $id_nivel)) {
+    die("Revise los datos de la solicitud.");
+}
+
+$correoNormalizado = strtolower($correo);
+if (!visitas_limite_publico($conn, 'correo:' . hash('sha256', $correoNormalizado), VISITAS_MAX_POR_CORREO_HORA)) {
+    http_response_code(429);
+    die("Se alcanzó el límite de solicitudes para este correo. Intente nuevamente en una hora.");
 }
 
 if (empty($_POST['cantidad_visitantes'])) {
@@ -55,7 +97,7 @@ if (empty($_POST['cantidad_visitantes'])) {
 
 $cantidad = (int) $_POST['cantidad_visitantes'];
 
-if ($cantidad <= 0) {
+if ($cantidad <= 0 || $cantidad > VISITAS_MAX_VISITANTES) {
     die("Cantidad de visitantes inválida.");
 }
 
@@ -102,7 +144,11 @@ if (!$esMuseoDirecto) {
                 continue;
             }
             if ($nombreFila !== '') {
-                $visitantesNombres[] = $nombreFila;
+                if (count($visitantesNombres) >= VISITAS_MAX_VISITANTES) {
+                    fclose($handleVisitantes);
+                    die("El listado admite como máximo " . VISITAS_MAX_VISITANTES . " visitantes.");
+                }
+                $visitantesNombres[] = mb_substr($nombreFila, 0, 180);
             }
         }
         fclose($handleVisitantes);
@@ -117,7 +163,7 @@ if (!$esMuseoDirecto) {
         foreach ($visitantesPost as $visitante) {
             $visitante = trim((string) $visitante);
             if ($visitante !== '') {
-                $visitantesNombres[] = $visitante;
+                $visitantesNombres[] = mb_substr($visitante, 0, 180);
             }
         }
     }
@@ -138,6 +184,7 @@ if (!$esMuseoDirecto && empty($areas)) {
 if (!is_array($areas)) {
     $areas = [];
 }
+$areas = array_values(array_unique(array_filter(array_map('intval', $areas), static fn (int $id): bool => $id > 0)));
 
 /* =========================
    VALIDAR ARCHIVO
@@ -165,6 +212,12 @@ if (!$esMuseoDirecto) {
         die('No fue posible guardar el archivo adjunto. ' . htmlspecialchars($error->getMessage(), ENT_QUOTES, 'UTF-8'));
     }
 }
+
+/* =========================
+   GUARDAR (todo o nada)
+========================= */
+$conn->beginTransaction();
+try {
 
 /* =========================
    CREAR NUEVO SOLICITANTE
@@ -230,7 +283,6 @@ if ($visitaMuseo) {
     $cant_adultos_mayores  = max(0, (int)($_POST['cant_adultos_mayores'] ?? 0));
     $cant_estudiantes      = max(0, (int)($_POST['cant_estudiantes'] ?? 0));
     $cant_ninos            = max(0, (int)($_POST['cant_ninos'] ?? 0));
-    $totalMuseo            = floatval($_POST['total_museo'] ?? 0);
 
     if ($cant_extranjeros + $cant_adultos + $cant_adultos_mayores + $cant_estudiantes + $cant_ninos <= 0) {
         die("Debe ingresar al menos un visitante para la visita al museo.");
@@ -265,6 +317,11 @@ if ($visitaMuseo) {
     $precio_adulto_mayor    = 15;
     $precio_estudiante      = 15;
     $precio_nino            = 15;
+    // El total se calcula aqui con las tarifas vigentes; el valor que envia el navegador
+    // solo sirve para mostrarlo en el formulario (AUD-2026-004/M-3).
+    $totalMuseo = $cant_extranjeros * $precio_extranjero + $cant_adultos * $precio_adulto
+        + $cant_adultos_mayores * $precio_adulto_mayor + $cant_estudiantes * $precio_estudiante
+        + $cant_ninos * $precio_nino;
 
     $stmtMuseo->execute([
         $id_solicitud,
@@ -297,6 +354,21 @@ foreach ($areas as $id_area) {
         VALUES (?, ?)
     ");
     $stmt->execute([$id_solicitud, $id_area]);
+}
+
+    $conn->commit();
+} catch (Throwable $errorGuardado) {
+    if ($conn->inTransaction()) {
+        $conn->rollBack();
+    }
+    foreach ([$rutaDestino, $listaRuta ?? null] as $archivoTemporal) {
+        if (is_string($archivoTemporal) && $archivoTemporal !== '' && is_file($archivoTemporal)) {
+            @unlink($archivoTemporal);
+        }
+    }
+    error_log('Solicitud de visita no guardada: ' . $errorGuardado->getMessage());
+    http_response_code(500);
+    die("No fue posible registrar la solicitud. Intente nuevamente.");
 }
 
 

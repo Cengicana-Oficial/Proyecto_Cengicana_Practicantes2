@@ -147,6 +147,14 @@ CREATE TABLE IF NOT EXISTS solicitud_reservas_cengisalas (
   CONSTRAINT solicitud_reservas_cengisalas_solicitud_fk FOREIGN KEY (id_solicitud) REFERENCES solicitudes(id_solicitud) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
+-- Limite de envios del formulario publico por IP y por correo (AUD-2026-004/M-2).
+CREATE TABLE IF NOT EXISTS limites_publicos (
+  clave VARCHAR(100) NOT NULL,
+  ventana DATETIME NOT NULL,
+  intentos INT NOT NULL DEFAULT 0,
+  PRIMARY KEY (clave, ventana)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
 -- Estados del flujo de gestion y anulacion de pagos.
 INSERT INTO estados (nombre_estado) SELECT 'CANCELADO' FROM DUAL WHERE NOT EXISTS (SELECT 1 FROM estados WHERE UPPER(TRIM(nombre_estado)) = 'CANCELADO');
 INSERT INTO estados (nombre_estado) SELECT 'ORGANIZANDO' FROM DUAL WHERE NOT EXISTS (SELECT 1 FROM estados WHERE UPPER(TRIM(nombre_estado)) = 'ORGANIZANDO');

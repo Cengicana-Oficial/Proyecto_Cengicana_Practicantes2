@@ -99,6 +99,8 @@ for f in deploy/mysql/migrations/*.sql; do PASOS+=("usuarios_menu|$f"); done
 PASOS+=("cengi_salas|deploy/mysql/init/72-cengisalas-schema.sql")
 # Visitas (visitas/): gestion, contactos, formularios de visitantes, pagos del museo y reservas de salon.
 PASOS+=("cengi_visitas|deploy/mysql/init/73-visitas-gestion.sql")
+# Servicios Tecnicos (Pruebas/): base servicios_tecnicos con sus accesos y seguimiento.
+PASOS+=("servicios_tecnicos|deploy/mysql/init/74-servicios-tecnicos.sql")
 for f in cengicursos/migrations/*.sql; do PASOS+=("cengi_cursos|$f"); done
 for f in laboratorio/database/[0-9][0-9][0-9]_*.sql; do PASOS+=("laboratorios_prueba|$f"); done
 # Comites (sistema_comites) y Solicitudes internas (sistema_solicitudes) definen su esquema en PHP
@@ -117,7 +119,7 @@ if [ "$RESPALDO" = 1 ]; then
   mkdir -p respaldos
   archivo="respaldos/antes-de-actualizar-$(date +%Y%m%d-%H%M%S).sql"
   echo "Respaldo completo en $archivo ..."
-  bases=$(mysql_exec mysql -N -e "SELECT GROUP_CONCAT(schema_name SEPARATOR ' ') FROM information_schema.SCHEMATA WHERE schema_name IN ('usuarios_menu','cengi_cursos','laboratorios_prueba','cengi_visitas','sistema_comites','sistema_solicitudes','sistema_inventario','cengi_salas','sigec')")
+  bases=$(mysql_exec mysql -N -e "SELECT GROUP_CONCAT(schema_name SEPARATOR ' ') FROM information_schema.SCHEMATA WHERE schema_name IN ('usuarios_menu','cengi_cursos','laboratorios_prueba','cengi_visitas','sistema_comites','sistema_solicitudes','sistema_inventario','cengi_salas','servicios_tecnicos','sigec')")
   # shellcheck disable=SC2086
   mysql_exec mysqldump --single-transaction --routines --triggers --databases $bases > "$archivo"
   tail -1 "$archivo" | grep -q "Dump completed" || { echo "El respaldo no termino bien; no se actualiza nada." >&2; exit 1; }

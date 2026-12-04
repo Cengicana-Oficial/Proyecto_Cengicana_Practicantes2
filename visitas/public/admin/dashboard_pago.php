@@ -4,8 +4,6 @@ require_login();
 require_once __DIR__ . '/../../config/presentation.php';
 require_once __DIR__ . '/../../config/payment_details.php';
 
-error_reporting(E_ALL);
-ini_set('display_errors', 1);
 
 if (!can_access_any(['ver_pagos', 'gestionar_pagos'])) {
     header("Location: dashboard_unificado.php");

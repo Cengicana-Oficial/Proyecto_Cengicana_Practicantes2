@@ -138,6 +138,10 @@ Ambos módulos usan el MySQL del sistema; no dependen de servicios externos.
   (`init/73-visitas-gestion.sql`). Los adjuntos van a `uploads/visitas` (paso 1). Roles en
   `login/visitas_roles.php`.
 
+- **Servicios Técnicos** (`Pruebas/`): base `servicios_tecnicos` (`init/74-servicios-tecnicos.sql`) con
+  servicios, encuestas, respuestas, accesos del módulo y seguimiento. Usa la conexión de `visitas.env`.
+  Asignar los perfiles (Admin o Profesional y su área) desde *Usuarios y Permisos* del módulo.
+
 Después del paso 5, una sola vez, consolidar los módulos de visitas del menú y copiar sus
 asignaciones a los roles nuevos:
 
@@ -159,7 +163,8 @@ Asignar en *Roles y permisos* de CengiSalas y de Visitas el rol de cada persona 
 - `https://.../uploads/recibos_firmados/<cualquier archivo>` debe dar 403.
 - `curl -s -o /dev/null -w "%{http_code}" -H "Host: otro.ejemplo" http://127.0.0.1:8085/login/` debe dar 403.
 - `curl -s -o /dev/null -w "%{http_code}" https://modulos.cengicana.org/login/.env` (y `/cengicursos/.env`, `/laboratorio/.env`, `/Pruebas/.env`, `/visitas/.env`) debe dar 403 o 404 (AUD-2026-004/I-4).
-- CengiSalas: crear una solicitud desde `cengisalas/solicitud-externa.html`, aprobarla desde el panel y verla en `cengisalas/tablero.html`.
+- CengiSalas: crear una solicitud desde `cengisalas/solicitud-externa.html`, aprobarla desde el panel y verla en `cengisalas/tablero.html`; el seguimiento pide el código y el correo de contacto.
+- Visitas: enviar una solicitud de prueba desde `/visitas/public/solicitud_visita.php` y abrirla en el panel.
 - **IP real del visitante** (AUD-2026-003). El contenedor `app` toma la IP de `X-Forwarded-For` con `mod_remoteip`
   (`dockerfiles/modulos-app/remoteip.conf`); de ella dependen los límites por IP de login, recuperación de
   contraseña, buzón de Solicitudes, verificación de Laboratorio y encuesta de eventos. El proxy del servidor debe

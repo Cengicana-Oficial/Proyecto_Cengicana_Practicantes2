@@ -47,6 +47,7 @@ $niveles = $stmtNiveles->fetchAll(PDO::FETCH_ASSOC);
         <p class="required-note"><span class="required">*</span> Campos obligatorios</p>
 
         <form id="solicitud-form" action="procesar_solicitud.php" method="POST" enctype="multipart/form-data">
+            <div aria-hidden="true" style="position:absolute;left:-10000px;width:1px;height:1px;overflow:hidden"><label>No completar<input type="text" name="sitio_web" tabindex="-1" autocomplete="off"></label></div>
 
             <!-- SECCIÓN: TIPO DE VISITA -->
             <div class="form-section visit-type-section">

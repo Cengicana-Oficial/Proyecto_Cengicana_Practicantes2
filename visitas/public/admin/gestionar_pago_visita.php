@@ -29,7 +29,7 @@ if (!is_array($payload)) {
     payment_form_response(['success' => false, 'error' => 'Solicitud inválida.'], 400);
 }
 if (!hash_equals((string) ($_SESSION['visits_csrf'] ?? ''), (string) ($payload['csrf'] ?? ''))) {
-    payment_form_response(['success' => false, 'error' => 'La sesión venció. Actualiza la página.'], 419);
+    payment_form_response(['success' => false, 'error' => 'La sesión venció. Actualiza la página.'], 403);
 }
 $requestId = (int) ($payload['id_solicitud'] ?? 0);
 $action = strtolower(trim((string) ($payload['action'] ?? 'prepare')));
