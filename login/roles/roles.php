@@ -13,7 +13,7 @@ $stmt = $conn->query("
     SELECT
         r.id,
         r.nombre_rol,
-        COUNT(p.id) AS total_permisos,
+        COUNT(rp.permiso_id) AS total_permisos,
         GROUP_CONCAT(p.nombre_permiso ORDER BY p.nombre_permiso SEPARATOR ',') AS permisos,
         (SELECT GROUP_CONCAT(m.nombre ORDER BY m.nombre SEPARATOR '##')
            FROM rol_modulo rm INNER JOIN modulos m ON m.id = rm.modulo_id
@@ -21,7 +21,6 @@ $stmt = $conn->query("
     FROM roles r
     LEFT JOIN rol_permiso rp ON rp.rol_id = r.id
     LEFT JOIN permisos p ON p.id = rp.permiso_id
-        AND p.nombre_permiso NOT LIKE 'cengisalas.salas.%'
     GROUP BY r.id, r.nombre_rol
     ORDER BY r.id
 ");
