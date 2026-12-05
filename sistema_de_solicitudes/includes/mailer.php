@@ -354,6 +354,68 @@ function notify_request_progress(PDO $pdo, string $menuDbName, array $actor, int
     }
 }
 
+/** Avisa a la persona que el jefe del programa le asigno una solicitud (responsable o apoyo). */
+function notify_request_assignment(PDO $pdo, string $menuDbName, array $actor, int $requestId, array $assignee, string $rol, string $nota): void
+{
+    try {
+        if (!mail_enabled($pdo) || !filter_var((string) ($assignee['correo'] ?? ''), FILTER_VALIDATE_EMAIL)) {
+            return;
+        }
+        $request = mail_fetch_request($pdo, $menuDbName, $requestId);
+        if (!$request) {
+            return;
+        }
+        $comoResponsable = $rol === 'responsable';
+        $html = mail_layout(
+            (string) $assignee['nombre'],
+            "{$actor['nombre']} te asignó la solicitud {$request['codigo']} "
+                . ($comoResponsable ? 'para que le des seguimiento.' : 'para que apoyes en su seguimiento.'),
+            [
+                'Código' => $request['codigo'],
+                'Título' => $request['titulo'],
+                'Tu rol' => $comoResponsable ? 'Responsable del seguimiento' : 'Apoyo',
+                'Solicitante' => trim((string) $request['solicitante_nombre'] . ' (' . $request['programa_origen'] . ')'),
+                'Prioridad' => ucfirst((string) $request['prioridad']),
+                'Fecha de entrega' => !empty($request['fecha_requerida']) ? date('d/m/Y', strtotime((string) $request['fecha_requerida'])) : '',
+            ],
+            mail_request_link($requestId),
+            $nota !== '' ? "Indicación: {$nota}" : ''
+        );
+        send_request_mail($pdo, 'asignacion', (string) $request['codigo'], (string) $assignee['correo'], (string) $assignee['nombre'], "Te asignaron la solicitud {$request['codigo']}", $html);
+    } catch (Throwable $exception) {
+        error_log('Solicitudes internas: aviso de asignacion fallido: ' . $exception->getMessage());
+    }
+}
+
+/** Avisa a la persona que le asignaron una tarea de seguimiento en una solicitud. */
+function notify_task_assignment(PDO $pdo, string $menuDbName, array $actor, int $requestId, array $assignee, string $titulo, ?string $fechaLimite): void
+{
+    try {
+        if (!mail_enabled($pdo) || !filter_var((string) ($assignee['correo'] ?? ''), FILTER_VALIDATE_EMAIL)) {
+            return;
+        }
+        $request = mail_fetch_request($pdo, $menuDbName, $requestId);
+        if (!$request) {
+            return;
+        }
+        $html = mail_layout(
+            (string) $assignee['nombre'],
+            "{$actor['nombre']} te asignó una tarea en la solicitud {$request['codigo']}.",
+            [
+                'Tarea' => $titulo,
+                'Fecha límite' => $fechaLimite ? date('d/m/Y', strtotime($fechaLimite)) : 'Sin fecha',
+                'Solicitud' => $request['codigo'] . ' · ' . $request['titulo'],
+                'Solicitante' => trim((string) $request['solicitante_nombre'] . ' (' . $request['programa_origen'] . ')'),
+            ],
+            mail_request_link($requestId),
+            ''
+        );
+        send_request_mail($pdo, 'tarea', (string) $request['codigo'], (string) $assignee['correo'], (string) $assignee['nombre'], "Nueva tarea en {$request['codigo']}: {$titulo}", $html);
+    } catch (Throwable $exception) {
+        error_log('Solicitudes internas: aviso de tarea fallido: ' . $exception->getMessage());
+    }
+}
+
 /*
  * Avisos del Buzon de ideas a quien envio la idea
  * -----------------------------------------------

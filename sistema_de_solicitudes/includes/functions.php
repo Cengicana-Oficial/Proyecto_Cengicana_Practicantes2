@@ -417,6 +417,242 @@ function find_program_id_by_name(array $programs, string $name): ?int
     return null;
 }
 
+/*
+ * Delegacion de solicitudes
+ * -------------------------
+ * El jefe del programa destino (o el superadmin) asigna personal de ESE programa:
+ *  - responsable (uno por solicitud): da el seguimiento como el jefe (estado,
+ *    fecha de entrega, observaciones y documentos), pero no cambia el equipo;
+ *  - apoyo (varios): ve la solicitud y aporta comentarios y documentos.
+ * El personal asignado solo ve las solicitudes que le asignaron.
+ * La fila de la solicitud trae `mi_asignacion` (rol del usuario actual o null).
+ */
+const ASIGNACION_ROLES = ['responsable' => 'Responsable', 'apoyo' => 'Apoyo'];
+
+/** La tabla de asignaciones existe (la crea deploy/mysql/migrar-esquema.php). */
+function asignaciones_disponibles(PDO $pdo): bool
+{
+    static $disponible = null;
+    if ($disponible === null) {
+        $disponible = (bool) $pdo->query(
+            "SELECT COUNT(*) FROM information_schema.columns
+             WHERE table_schema = DATABASE() AND table_name = 'seguimientos' AND column_name = 'tipo'"
+        )->fetchColumn()
+            && (bool) $pdo->query(
+                "SELECT COUNT(*) FROM information_schema.tables
+                 WHERE table_schema = DATABASE() AND table_name = 'solicitud_asignaciones'"
+            )->fetchColumn();
+    }
+
+    return $disponible;
+}
+
+/** Columnas SQL `mi_asignacion` (rol del usuario) y `responsable` (nombre) de la solicitud {$alias}. */
+function asignacion_columns_sql(int $userId, string $menuDbName, string $alias = 's'): string
+{
+    if (!defined('SOLICITUD_ASIGNACIONES') || !SOLICITUD_ASIGNACIONES) {
+        return 'NULL AS mi_asignacion, NULL AS responsable';
+    }
+
+    return "(SELECT sa.rol FROM solicitud_asignaciones sa WHERE sa.solicitud_id = {$alias}.id AND sa.usuario_id = {$userId}) AS mi_asignacion,
+        (SELECT ur.nombre FROM solicitud_asignaciones sr INNER JOIN {$menuDbName}.usuarios ur ON ur.id = sr.usuario_id
+         WHERE sr.solicitud_id = {$alias}.id AND sr.rol = 'responsable' LIMIT 1) AS responsable";
+}
+
+/** Columna `tipo` del seguimiento sg (constante si el esquema aun no la tiene). */
+function seguimiento_tipo_sql(string $alias = 'sg'): string
+{
+    return defined('SOLICITUD_ASIGNACIONES') && SOLICITUD_ASIGNACIONES ? "{$alias}.tipo" : "'seguimiento'";
+}
+
+/**
+ * Personal del programa que se puede asignar: usuarios CON ACCESO al modulo
+ * ($moduleIds) que tienen ese programa en usuario_programa. Nadie de otro programa.
+ * Incluye la carga actual: solicitudes abiertas asignadas y tareas pendientes.
+ * Devuelve [['id', 'nombre', 'correo', 'abiertas', 'tareas'], ...].
+ */
+function program_staff(PDO $pdo, string $menuDbName, int $programId, array $moduleIds): array
+{
+    if ($programId <= 0 || !$moduleIds) {
+        return [];
+    }
+    $modulos = implode(',', array_map('intval', $moduleIds));
+    $abiertas = defined('SOLICITUD_ASIGNACIONES') && SOLICITUD_ASIGNACIONES
+        ? "(SELECT COUNT(*) FROM solicitud_asignaciones sa INNER JOIN solicitudes so ON so.id = sa.solicitud_id
+            WHERE sa.usuario_id = u.id AND so.estado IN ('recibido', 'proceso'))"
+        : '0';
+    $tareas = defined('SOLICITUD_TAREAS') && SOLICITUD_TAREAS
+        ? "(SELECT COUNT(*) FROM solicitud_tareas t INNER JOIN solicitudes so ON so.id = t.solicitud_id
+            WHERE t.usuario_id = u.id AND t.completada_en IS NULL AND so.estado IN ('recibido', 'proceso'))"
+        : '0';
+    $stmt = $pdo->prepare(
+        "SELECT u.id, u.nombre, u.correo, {$abiertas} AS abiertas, {$tareas} AS tareas
+         FROM usuario_programa up
+         INNER JOIN {$menuDbName}.usuarios u ON u.id = up.usuario_id
+         WHERE up.programa_id = ?
+           AND EXISTS (SELECT 1 FROM {$menuDbName}.usuario_modulo um WHERE um.usuario_id = u.id AND um.modulo_id IN ({$modulos}))
+         ORDER BY u.nombre"
+    );
+    $stmt->execute([$programId]);
+
+    return $stmt->fetchAll();
+}
+
+/** Carga de todas las personas: [usuario_id => ['abiertas' => n, 'tareas' => n]] (solicitudes abiertas). */
+function staff_loads(PDO $pdo): array
+{
+    $loads = [];
+    if (defined('SOLICITUD_ASIGNACIONES') && SOLICITUD_ASIGNACIONES) {
+        foreach ($pdo->query(
+            "SELECT sa.usuario_id, COUNT(*) AS n FROM solicitud_asignaciones sa
+             INNER JOIN solicitudes s ON s.id = sa.solicitud_id
+             WHERE s.estado IN ('recibido', 'proceso') GROUP BY sa.usuario_id"
+        ) as $row) {
+            $loads[(int) $row['usuario_id']]['abiertas'] = (int) $row['n'];
+        }
+    }
+    if (defined('SOLICITUD_TAREAS') && SOLICITUD_TAREAS) {
+        foreach ($pdo->query(
+            "SELECT t.usuario_id, COUNT(*) AS n FROM solicitud_tareas t
+             INNER JOIN solicitudes s ON s.id = t.solicitud_id
+             WHERE t.usuario_id IS NOT NULL AND t.completada_en IS NULL AND s.estado IN ('recibido', 'proceso')
+             GROUP BY t.usuario_id"
+        ) as $row) {
+            $loads[(int) $row['usuario_id']]['tareas'] = (int) $row['n'];
+        }
+    }
+
+    return $loads;
+}
+
+/** Texto corto de la carga de una persona del programa (para selectores y "Mi equipo"). */
+function staff_load_label(array $persona): string
+{
+    $partes = [];
+    $abiertas = (int) ($persona['abiertas'] ?? 0);
+    $tareas = (int) ($persona['tareas'] ?? 0);
+    if ($abiertas > 0) {
+        $partes[] = $abiertas . ' solicitud' . ($abiertas === 1 ? '' : 'es');
+    }
+    if ($tareas > 0) {
+        $partes[] = $tareas . ' tarea' . ($tareas === 1 ? '' : 's');
+    }
+
+    return $partes ? implode(' · ', $partes) : 'Sin carga';
+}
+
+/*
+ * Mi equipo
+ * ---------
+ * El jefe de programa (o el director con su programa) arma el personal de SU
+ * programa: agrega usuarios de la plataforma que aun no tienen programa en este
+ * modulo y los puede quitar del programa. No cambia roles de otros jefes ni
+ * toma personas de otro programa (eso queda para Usuarios, del administrador).
+ */
+function can_manage_own_team(array $user): bool
+{
+    return is_program_head($user);
+}
+
+/**
+ * Personas que el jefe puede sumar a su programa: usuarios de la plataforma sin
+ * programa en este modulo (tengan o no el modulo). Nunca superadmins.
+ */
+function team_candidates(PDO $menuPdo, PDO $pdo, array $moduleIds): array
+{
+    $localDb = (string) $pdo->query('SELECT DATABASE()')->fetchColumn();
+    $modulos = $moduleIds ? implode(',', array_map('intval', $moduleIds)) : '0';
+
+    return $menuPdo->query(
+        "SELECT u.id, u.nombre, u.correo,
+                EXISTS (SELECT 1 FROM usuario_modulo um WHERE um.usuario_id = u.id AND um.modulo_id IN ({$modulos})) AS tiene_modulo
+         FROM usuarios u
+         WHERE COALESCE(u.es_superadmin, 0) = 0
+           AND NOT EXISTS (SELECT 1 FROM `{$localDb}`.usuario_programa up WHERE up.usuario_id = u.id)
+         ORDER BY u.nombre"
+    )->fetchAll();
+}
+
+/** Rol de plataforma "colaborador" del modulo (el primero disponible) o null. */
+function colaborador_role_id(PDO $menuPdo): ?int
+{
+    foreach (assignable_module_roles($menuPdo) as $roleId => $info) {
+        if ($info['modulo'] === 'colaborador') {
+            return (int) $roleId;
+        }
+    }
+
+    return null;
+}
+
+/*
+ * Tareas de seguimiento
+ * ---------------------
+ * Lista de pendientes de una solicitud. Las crea quien gestiona la solicitud
+ * (jefe del programa destino, superadmin o el responsable) y se asignan solo a
+ * personal del programa destino; las marca como hechas la persona asignada o
+ * quien gestiona.
+ */
+function tareas_disponibles(PDO $pdo): bool
+{
+    return (bool) $pdo->query(
+        "SELECT COUNT(*) FROM information_schema.tables
+         WHERE table_schema = DATABASE() AND table_name = 'solicitud_tareas'"
+    )->fetchColumn();
+}
+
+/** Tareas de la solicitud: pendientes primero (por fecha limite), luego las hechas. */
+function request_tasks(PDO $pdo, string $menuDbName, int $requestId): array
+{
+    if (!defined('SOLICITUD_TAREAS') || !SOLICITUD_TAREAS) {
+        return [];
+    }
+    $stmt = $pdo->prepare(
+        "SELECT t.*, u.nombre AS asignado, c.nombre AS completada_por_nombre
+         FROM solicitud_tareas t
+         LEFT JOIN {$menuDbName}.usuarios u ON u.id = t.usuario_id
+         LEFT JOIN {$menuDbName}.usuarios c ON c.id = t.completada_por
+         WHERE t.solicitud_id = ?
+         ORDER BY t.completada_en IS NOT NULL, t.fecha_limite IS NULL, t.fecha_limite, t.id"
+    );
+    $stmt->execute([$requestId]);
+
+    return $stmt->fetchAll();
+}
+
+/** Puede marcar la tarea: quien gestiona la solicitud o la persona asignada. */
+function can_check_task(array $user, array $request, array $task): bool
+{
+    return can_manage_request($user, $request) || (int) ($task['usuario_id'] ?? 0) === (int) $user['id'];
+}
+
+/** Equipo asignado a una solicitud: responsable primero. */
+function request_team(PDO $pdo, string $menuDbName, int $requestId): array
+{
+    if (!defined('SOLICITUD_ASIGNACIONES') || !SOLICITUD_ASIGNACIONES) {
+        return [];
+    }
+    $stmt = $pdo->prepare(
+        "SELECT sa.usuario_id, sa.rol, sa.nota, sa.asignado_en, u.nombre, u.correo, ap.nombre AS asignado_por_nombre
+         FROM solicitud_asignaciones sa
+         INNER JOIN {$menuDbName}.usuarios u ON u.id = sa.usuario_id
+         LEFT JOIN {$menuDbName}.usuarios ap ON ap.id = sa.asignado_por
+         WHERE sa.solicitud_id = ?
+         ORDER BY sa.rol = 'responsable' DESC, u.nombre"
+    );
+    $stmt->execute([$requestId]);
+
+    return $stmt->fetchAll();
+}
+
+/** Condicion SQL "la solicitud {$alias} esta asignada al usuario (?)". */
+function asignada_sql(string $alias = 's'): string
+{
+    return defined('SOLICITUD_ASIGNACIONES') && SOLICITUD_ASIGNACIONES
+        ? "EXISTS (SELECT 1 FROM solicitud_asignaciones sa WHERE sa.solicitud_id = {$alias}.id AND sa.usuario_id = ?)"
+        : '(1 = 0 AND ? IS NULL)';
+}
+
 function can_view_request(array $user, array $request): bool
 {
     if (can_view_all_requests($user)) {
@@ -427,11 +663,16 @@ function can_view_request(array $user, array $request): bool
         return true;
     }
 
+    if (!empty($request['mi_asignacion'])) {
+        return true;
+    }
+
     return is_program_head($user)
         && (int) ($request['programa_destino_id'] ?? 0) === (int) $user['programa_id'];
 }
 
-function can_manage_request(array $user, array $request): bool
+/** Jefe del programa destino o superadmin: gestiona y, ademas, arma el equipo de la solicitud. */
+function can_delegate_request(array $user, array $request): bool
 {
     if (is_superadmin($user)) {
         return true;
@@ -442,6 +683,18 @@ function can_manage_request(array $user, array $request): bool
         && (int) ($request['programa_destino_id'] ?? 0) === (int) $user['programa_id'];
 }
 
+/** Cambia estado y fecha: jefe del programa destino, superadmin o el responsable asignado. */
+function can_manage_request(array $user, array $request): bool
+{
+    return can_delegate_request($user, $request) || ($request['mi_asignacion'] ?? null) === 'responsable';
+}
+
+/** Personal de apoyo asignado: aporta comentarios y documentos, sin cambiar el estado. */
+function can_support_request(array $user, array $request): bool
+{
+    return ($request['mi_asignacion'] ?? null) === 'apoyo';
+}
+
 function request_scope_sql(array $user, string $alias = 's'): array
 {
     if (can_view_all_requests($user)) {
@@ -450,12 +703,18 @@ function request_scope_sql(array $user, string $alias = 's'): array
 
     if (is_program_head($user)) {
         return [
-            "({$alias}.solicitante_id = ? OR {$alias}.programa_destino_id = ?)",
-            [(int) $user['id'], (int) $user['programa_id']],
+            "({$alias}.solicitante_id = ? OR {$alias}.programa_destino_id = ? OR " . asignada_sql($alias) . ')',
+            [(int) $user['id'], (int) $user['programa_id'], (int) $user['id']],
         ];
     }
 
-    return ["{$alias}.solicitante_id = ?", [(int) $user['id']]];
+    return ["({$alias}.solicitante_id = ? OR " . asignada_sql($alias) . ')', [(int) $user['id'], (int) $user['id']]];
+}
+
+/** Solicitudes asignadas al usuario (vista "Asignadas a mi"). */
+function assigned_scope_sql(array $user, string $alias = 's'): array
+{
+    return [asignada_sql($alias), [(int) $user['id']]];
 }
 
 function sent_scope_sql(array $user, string $alias = 's'): array
@@ -623,6 +882,8 @@ function render_table(array $rows, string $id, array $user, bool $management = f
                                     <?= badge_tipo((string) $row['tipo']) ?>
                                     <?php if ($management && !empty($row['solicitante'])): ?><span><i class="ti ti-user"></i><?= e($row['solicitante']) ?></span><?php endif; ?>
                                     <span><i class="ti ti-arrows-right"></i><?= e($row['programa_origen']) ?> → <?= e($row['programa_destino'] ?: 'No aplica') ?></span>
+                                    <?php if (!empty($row['responsable'])): ?><span title="Responsable del seguimiento"><i class="ti ti-user-check"></i><?= e($row['responsable']) ?></span><?php elseif ($management && $abierta && array_key_exists('responsable', $row)): ?><span class="is-unassigned" title="Aun no se delega"><i class="ti ti-user-question"></i>Sin responsable</span><?php endif; ?>
+                                    <?php if (!empty($row['mi_asignacion'])): ?><span class="assign-chip is-<?= e($row['mi_asignacion']) ?>"><i class="ti ti-<?= $row['mi_asignacion'] === 'responsable' ? 'flag' : 'lifebuoy' ?>"></i><?= $row['mi_asignacion'] === 'responsable' ? 'Te toca dar seguimiento' : 'Eres apoyo' ?></span><?php endif; ?>
                                     <?php if ($row['monto_estimado'] !== null): ?><span><i class="ti ti-coin"></i>Q <?= e(number_format((float) $row['monto_estimado'], 2)) ?></span><?php endif; ?>
                                 </small>
                             </td>
@@ -686,8 +947,8 @@ const NOTIFICATION_DAYS = 30;
 
 function notification_scope_sql(array $user): array
 {
-    $conditions = ['s.solicitante_id = ?'];
-    $params = [(int) $user['id']];
+    $conditions = ['s.solicitante_id = ?', asignada_sql('s')];
+    $params = [(int) $user['id'], (int) $user['id']];
 
     if (is_superadmin($user)) {
         $conditions[] = 'sg.id = (SELECT MIN(f.id) FROM seguimientos f WHERE f.solicitud_id = s.id)';
@@ -720,7 +981,7 @@ function fetch_notifications(PDO $pdo, string $menuDbName, array $user, int $lim
     $countStmt->execute(array_merge($params, [(int) $user['id']]));
 
     $listStmt = $pdo->prepare(
-        "SELECT sg.id, sg.estado, sg.observacion, sg.creado_en,
+        "SELECT sg.id, sg.estado, sg.observacion, sg.creado_en, " . seguimiento_tipo_sql() . " AS tipo,
                 s.id AS solicitud_id, s.codigo, s.titulo, s.solicitante_id,
                 po.nombre AS programa_origen,
                 u.nombre AS autor,
@@ -774,6 +1035,28 @@ function notification_view(array $item, array $user): array
             'icon' => 'ti-inbox',
             'tone' => 'nueva',
             'text' => "Nueva solicitud {$item['codigo']} de {$item['programa_origen']}: {$item['titulo']}",
+        ];
+    }
+
+    if (($item['tipo'] ?? '') === 'asignacion') {
+        return [
+            'icon' => 'ti-users-plus',
+            'tone' => 'proceso',
+            'text' => "{$item['codigo']}: " . ($item['observacion'] ?: "{$author} actualizo el equipo de seguimiento"),
+        ];
+    }
+    if (($item['tipo'] ?? '') === 'tarea') {
+        return [
+            'icon' => 'ti-checklist',
+            'tone' => 'proceso',
+            'text' => "{$item['codigo']}: " . ($item['observacion'] ?: "{$author} actualizo las tareas"),
+        ];
+    }
+    if (($item['tipo'] ?? '') === 'aporte') {
+        return [
+            'icon' => 'ti-message-plus',
+            'tone' => (string) $item['estado'],
+            'text' => "{$author} aporto un comentario en {$item['codigo']}",
         ];
     }
 

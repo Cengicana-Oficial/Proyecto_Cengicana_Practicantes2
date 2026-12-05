@@ -195,6 +195,43 @@ function app_esquema_database(PDO $pdo): void
         ) ENGINE=InnoDB"
     );
 
+    // Delegacion: el jefe del programa destino asigna personal de su programa a la solicitud.
+    // 'responsable' da el seguimiento (estado, fecha); 'apoyo' aporta comentarios y documentos.
+    $pdo->exec(
+        "CREATE TABLE IF NOT EXISTS solicitud_asignaciones (
+            solicitud_id INT NOT NULL,
+            usuario_id INT NOT NULL,
+            rol ENUM('responsable','apoyo') NOT NULL DEFAULT 'apoyo',
+            nota VARCHAR(500) NULL,
+            asignado_por INT NOT NULL,
+            asignado_en TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            PRIMARY KEY (solicitud_id, usuario_id),
+            INDEX idx_asignaciones_usuario (usuario_id),
+            FOREIGN KEY (solicitud_id) REFERENCES solicitudes(id) ON DELETE CASCADE
+        ) ENGINE=InnoDB"
+    );
+    // 'seguimiento' (estado/observacion), 'aporte' (comentario de apoyo) o 'asignacion' (cambios del equipo).
+    app_add_column_if_missing($pdo, 'seguimientos', 'tipo', "VARCHAR(20) NOT NULL DEFAULT 'seguimiento'");
+
+    // Tareas de seguimiento: lista de pendientes de la solicitud, cada una con
+    // una persona del programa destino (opcional) y fecha limite.
+    $pdo->exec(
+        "CREATE TABLE IF NOT EXISTS solicitud_tareas (
+            id INT AUTO_INCREMENT PRIMARY KEY,
+            solicitud_id INT NOT NULL,
+            titulo VARCHAR(255) NOT NULL,
+            usuario_id INT NULL,
+            fecha_limite DATE NULL,
+            completada_en DATETIME NULL,
+            completada_por INT NULL,
+            creado_por INT NOT NULL,
+            creado_en TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            INDEX idx_tareas_solicitud (solicitud_id),
+            INDEX idx_tareas_usuario (usuario_id, completada_en),
+            FOREIGN KEY (solicitud_id) REFERENCES solicitudes(id) ON DELETE CASCADE
+        ) ENGINE=InnoDB"
+    );
+
     // Notificaciones: cada seguimiento es un evento; aqui se registra cuales ya leyo cada usuario.
     $pdo->exec(
         "CREATE TABLE IF NOT EXISTS notificaciones_leidas (

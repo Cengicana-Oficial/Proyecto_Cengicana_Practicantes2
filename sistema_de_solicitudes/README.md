@@ -104,6 +104,38 @@ Regla de visibilidad:
 - Si el tipo es `compra` o `ti`, la solicitud se asigna automaticamente a `Administracion`.
 - Si el tipo es `apoyo`, la solicitud sale del programa del usuario y se envia al programa destino seleccionado.
 - Las solicitudes en estado `completado` ya no pueden cambiar de estado.
+- Quien recibe la solicitud puede reprogramar la fecha de entrega (p. ej. si depende de un proveedor); el motivo es obligatorio y queda en el historial.
+
+## Delegacion del seguimiento
+
+El jefe del programa destino (o el superadmin) arma el equipo de cada solicitud desde su detalle, eligiendo solo personal de **su programa** (usuarios con ese programa en `usuario_programa`):
+
+- `Responsable` (uno por solicitud): da el seguimiento como el jefe (estado, fecha de entrega, observaciones y documentos), pero no cambia el equipo. Asignarlo pasa la solicitud de `recibido` a `proceso`; si ya habia otro responsable, ese pasa a apoyo.
+- `Apoyo` (varios): ve la solicitud y aporta comentarios y documentos, sin cambiar el estado.
+
+El personal asignado solo ve las solicitudes que le asignaron, en **Asignadas a mi**, recibe notificacion y correo al ser asignado, y ve los avances en la campanita. Los cambios del equipo quedan en el historial. Tabla: `solicitud_asignaciones`; `seguimientos.tipo` distingue `seguimiento`, `aporte`, `asignacion` y `tarea`.
+
+Solo aparece como opcion el personal **del programa destino con acceso al modulo**; el servidor rechaza a cualquier otra persona. Junto a cada nombre se muestra su carga (solicitudes abiertas y tareas pendientes).
+
+## Mi equipo
+
+El jefe de programa tiene la vista **Mi equipo** (`index.php?view=equipo`) para armar el personal de su programa sin depender del administrador:
+
+- Agrega personas de la plataforma que aun no tienen programa en el modulo. Si no tenian acceso al modulo, entran con el rol de colaborador; si ya lo tenian, conservan su rol.
+- Quita personas de su programa (no a si mismo ni a otros jefes o directores). Conservan lo que ya tenian asignado.
+- No puede tomar personas de otro programa: eso lo cambia el administrador en **Usuarios**.
+
+En **Usuarios** el administrador ve el resumen **Personal por programa** (jefe, personas y carga de cada programa; clic para filtrar la tabla), un aviso de los programas sin jefe (nadie puede delegar sus solicitudes) y la columna **Carga** de cada usuario. Tambien busca por nombre o correo y filtra por programa.
+
+## Tareas de seguimiento
+
+Cada solicitud tiene una lista de **tareas** (tabla `solicitud_tareas`): el jefe del programa destino, el superadmin o el responsable las crean con una persona del programa (opcional) y una fecha limite (opcional).
+
+- Si el jefe asigna una tarea a alguien que no esta en el equipo, esa persona se suma como apoyo para poder ver la solicitud. El responsable solo asigna tareas al equipo ya armado.
+- La persona asignada (o quien gestiona) marca la tarea como hecha o la reabre; crear, completar, reabrir y eliminar queda en el historial y la persona recibe correo al ser asignada.
+- Al marcar la solicitud como completada con tareas pendientes se muestra un aviso.
+
+La tabla se crea con `deploy/mysql/migrar-esquema.php solicitudes` (o `database/schema.sql`); mientras no exista, la seccion de tareas no aparece.
 
 Usuario super admin inicial:
 

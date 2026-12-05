@@ -64,6 +64,36 @@ CREATE TABLE IF NOT EXISTS seguimientos (
   FOREIGN KEY (usuario_id) REFERENCES usuarios(id)
 ) ENGINE=InnoDB;
 
+-- Delegacion: personal del programa destino asignado a la solicitud.
+CREATE TABLE IF NOT EXISTS solicitud_asignaciones (
+  solicitud_id INT NOT NULL,
+  usuario_id INT NOT NULL,
+  rol ENUM('responsable','apoyo') NOT NULL DEFAULT 'apoyo',
+  nota VARCHAR(500) NULL,
+  asignado_por INT NOT NULL,
+  asignado_en TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (solicitud_id, usuario_id),
+  INDEX idx_asignaciones_usuario (usuario_id),
+  FOREIGN KEY (solicitud_id) REFERENCES solicitudes(id) ON DELETE CASCADE
+) ENGINE=InnoDB;
+ALTER TABLE seguimientos ADD COLUMN IF NOT EXISTS tipo VARCHAR(20) NOT NULL DEFAULT 'seguimiento';
+
+-- Tareas de seguimiento de la solicitud (persona del programa destino y fecha limite opcionales).
+CREATE TABLE IF NOT EXISTS solicitud_tareas (
+  id INT AUTO_INCREMENT PRIMARY KEY,
+  solicitud_id INT NOT NULL,
+  titulo VARCHAR(255) NOT NULL,
+  usuario_id INT NULL,
+  fecha_limite DATE NULL,
+  completada_en DATETIME NULL,
+  completada_por INT NULL,
+  creado_por INT NOT NULL,
+  creado_en TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  INDEX idx_tareas_solicitud (solicitud_id),
+  INDEX idx_tareas_usuario (usuario_id, completada_en),
+  FOREIGN KEY (solicitud_id) REFERENCES solicitudes(id) ON DELETE CASCADE
+) ENGINE=InnoDB;
+
 CREATE TABLE IF NOT EXISTS adjuntos (
   id INT AUTO_INCREMENT PRIMARY KEY,
   solicitud_id INT NOT NULL,

@@ -24,6 +24,9 @@ if (!user_has_module_access($user, $menuPdo)) {
     exit;
 }
 
+define('SOLICITUD_ASIGNACIONES', asignaciones_disponibles($pdo));
+define('SOLICITUD_TAREAS', tareas_disponibles($pdo));
+
 $view = $_GET['view'] ?? 'panel';
 $message = $_GET['message'] ?? '';
 $error = '';
@@ -310,11 +313,18 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             $requestId = (int) ($_POST['solicitud_id'] ?? 0);
             $status = $_POST['estado'] ?? '';
 
-            $stmt = $pdo->prepare('SELECT * FROM solicitudes WHERE id = ?');
+            $stmt = $pdo->prepare('SELECT s.*, ' . asignacion_columns_sql((int) $user['id'], $menuDbName) . ' FROM solicitudes s WHERE s.id = ?');
             $stmt->execute([$requestId]);
             $request = $stmt->fetch();
 
-            if (!$request || !can_manage_request($user, $request) || !in_array($status, ['recibido', 'proceso', 'completado', 'rechazado'], true)) {
+            // El personal de apoyo solo aporta comentarios y documentos: no cambia estado ni fecha.
+            $soloAporte = $request && !can_manage_request($user, $request) && can_support_request($user, $request);
+            if ($soloAporte) {
+                $status = (string) $request['estado'];
+                unset($_POST['fecha_entrega']);
+            }
+
+            if (!$request || !(can_manage_request($user, $request) || $soloAporte) || !in_array($status, ['recibido', 'proceso', 'completado', 'rechazado'], true)) {
                 throw new RuntimeException('No puedes actualizar esta solicitud.');
             }
 
@@ -331,29 +341,341 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             if ($status === 'rechazado' && $observation === '') {
                 throw new RuntimeException('Explica el motivo del rechazo; el solicitante lo vera en el seguimiento.');
             }
-            $cambiaEstado = $status !== $request['estado'];
-            if (!$cambiaEstado && $observation === '' && !$adjuntosValidos) {
-                throw new RuntimeException('No hay nada que registrar: cambia el estado, escribe una observacion o adjunta un documento.');
+
+            // Reprogramar la fecha de entrega (p. ej. depende de un proveedor externo):
+            // el motivo es obligatorio y el cambio queda en el historial.
+            $fechaActual = (string) ($request['fecha_requerida'] ?? '');
+            $fechaNueva = trim((string) ($_POST['fecha_entrega'] ?? ''));
+            $cambiaFecha = $fechaNueva !== '' && $fechaNueva !== $fechaActual;
+            if ($cambiaFecha) {
+                $fechaObj = DateTimeImmutable::createFromFormat('!Y-m-d', $fechaNueva);
+                if (!$fechaObj || $fechaObj->format('Y-m-d') !== $fechaNueva) {
+                    throw new RuntimeException('La nueva fecha de entrega no es valida.');
+                }
+                if ($fechaObj < new DateTimeImmutable('today')) {
+                    throw new RuntimeException('La nueva fecha de entrega no puede ser anterior a hoy.');
+                }
+                if ($observation === '') {
+                    throw new RuntimeException('Explica en la observacion por que cambia la fecha de entrega; el solicitante lo vera.');
+                }
+                $observation = 'Fecha de entrega reprogramada: '
+                    . ($fechaActual !== '' ? 'del ' . date('d/m/Y', strtotime($fechaActual)) . ' al ' : 'se fija para el ')
+                    . $fechaObj->format('d/m/Y') . ".\n" . $observation;
             }
 
-            // Estado, seguimiento y adjuntos se registran juntos o no se registra nada.
+            $cambiaEstado = $status !== $request['estado'];
+            if (!$cambiaEstado && !$cambiaFecha && $observation === '' && !$adjuntosValidos) {
+                throw new RuntimeException('No hay nada que registrar: cambia el estado o la fecha, escribe una observacion o adjunta un documento.');
+            }
+
+            // Estado, fecha, seguimiento y adjuntos se registran juntos o no se registra nada.
             $pdo->beginTransaction();
             $pdo->prepare('UPDATE solicitudes SET estado = ? WHERE id = ?')->execute([$status, $requestId]);
-            $pdo->prepare(
-                'INSERT INTO seguimientos (solicitud_id, usuario_id, estado, observacion) VALUES (?, ?, ?, ?)'
-            )->execute([$requestId, (int) $user['id'], $status, $observation ?: null]);
+            if ($cambiaFecha) {
+                $pdo->prepare('UPDATE solicitudes SET fecha_requerida = ? WHERE id = ?')->execute([$fechaNueva, $requestId]);
+            }
+            if (SOLICITUD_ASIGNACIONES) {
+                $pdo->prepare(
+                    'INSERT INTO seguimientos (solicitud_id, usuario_id, estado, observacion, tipo) VALUES (?, ?, ?, ?, ?)'
+                )->execute([$requestId, (int) $user['id'], $status, $observation ?: null, $soloAporte ? 'aporte' : 'seguimiento']);
+            } else {
+                $pdo->prepare(
+                    'INSERT INTO seguimientos (solicitud_id, usuario_id, estado, observacion) VALUES (?, ?, ?, ?)'
+                )->execute([$requestId, (int) $user['id'], $status, $observation ?: null]);
+            }
             guardar_adjuntos($pdo, $requestId, $request['codigo'] . '_seguimiento', $adjuntosValidos);
             $pdo->commit();
 
-            notify_request_progress($pdo, $menuDbName, $user, $requestId, $status, $observation);
+            if (!$soloAporte) {
+                notify_request_progress($pdo, $menuDbName, $user, $requestId, $status, $observation);
+            }
 
-            header('Location: index.php?view=detalle&id=' . $requestId . '&message=' . urlencode($cambiaEstado
-                ? 'Estado actualizado a ' . estado_label($status) . '.'
-                : 'Seguimiento registrado.'));
+            header('Location: index.php?view=detalle&id=' . $requestId . '&message=' . urlencode(match (true) {
+                $soloAporte => 'Aporte registrado: el responsable y el jefe del programa lo veran en el historial.',
+                $cambiaEstado => 'Estado actualizado a ' . estado_label($status) . ($cambiaFecha ? ' y fecha de entrega reprogramada.' : '.'),
+                $cambiaFecha => 'Fecha de entrega reprogramada.',
+                default => 'Seguimiento registrado.',
+            }));
             exit;
         }
 
-        if (in_array($action, ['iniciar_analisis_idea', 'guardar_revision_idea', 'guardar_ponderacion_idea', 'decidir_idea', 'notificar_idea'], true)) {
+        if (in_array($action, ['asignar_personal', 'quitar_asignacion'], true)) {
+            $requestId = (int) ($_POST['solicitud_id'] ?? 0);
+            $stmt = $pdo->prepare('SELECT * FROM solicitudes WHERE id = ?');
+            $stmt->execute([$requestId]);
+            $request = $stmt->fetch();
+
+            if (!SOLICITUD_ASIGNACIONES) {
+                throw new RuntimeException('La delegacion aun no esta disponible: falta actualizar la base de datos.');
+            }
+            if (!$request || !can_delegate_request($user, $request)) {
+                throw new RuntimeException('Solo el jefe del programa destino puede asignar personal a esta solicitud.');
+            }
+            if (in_array($request['estado'], ['completado', 'rechazado'], true)) {
+                throw new RuntimeException('La solicitud ya esta cerrada: no se puede cambiar el equipo.');
+            }
+
+            $targetId = (int) ($_POST['usuario_id'] ?? 0);
+            $staff = array_column(program_staff($pdo, $menuDbName, (int) $request['programa_destino_id'], $moduleIds), null, 'id');
+            $current = array_column(request_team($pdo, $menuDbName, $requestId), null, 'usuario_id');
+            $registrar = static function (string $texto, ?string $estado = null) use ($pdo, $requestId, $user, $request): void {
+                $pdo->prepare(
+                    "INSERT INTO seguimientos (solicitud_id, usuario_id, estado, observacion, tipo) VALUES (?, ?, ?, ?, 'asignacion')"
+                )->execute([$requestId, (int) $user['id'], $estado ?? $request['estado'], $texto]);
+            };
+
+            if ($action === 'quitar_asignacion') {
+                if (!isset($current[$targetId])) {
+                    throw new RuntimeException('Esa persona no esta asignada a la solicitud.');
+                }
+                $pdo->beginTransaction();
+                $pdo->prepare('DELETE FROM solicitud_asignaciones WHERE solicitud_id = ? AND usuario_id = ?')->execute([$requestId, $targetId]);
+                $registrar("{$user['nombre']} quito a {$current[$targetId]['nombre']} del seguimiento.");
+                $pdo->commit();
+                header('Location: index.php?view=detalle&id=' . $requestId . '&message=' . urlencode($current[$targetId]['nombre'] . ' ya no esta asignado(a).'));
+                exit;
+            }
+
+            $rol = (string) ($_POST['rol'] ?? '');
+            $nota = trim(str_replace("\r\n", "\n", (string) ($_POST['nota'] ?? '')));
+            if (!isset(ASIGNACION_ROLES[$rol])) {
+                throw new RuntimeException('Elige si la persona sera responsable o apoyo.');
+            }
+            if (!isset($staff[$targetId])) {
+                throw new RuntimeException('Solo puedes asignar personal del programa que recibio la solicitud.');
+            }
+            if (mb_strlen($nota, 'UTF-8') > 500) {
+                throw new RuntimeException('La indicacion admite hasta 500 caracteres.');
+            }
+            if (isset($current[$targetId]) && $current[$targetId]['rol'] === $rol && $nota === (string) $current[$targetId]['nota']) {
+                throw new RuntimeException($staff[$targetId]['nombre'] . ' ya esta asignado(a) como ' . mb_strtolower(ASIGNACION_ROLES[$rol]) . '.');
+            }
+
+            $pdo->beginTransaction();
+            // Un solo responsable: si ya habia otro, pasa a ser apoyo (sigue enterado de la solicitud).
+            $anterior = null;
+            if ($rol === 'responsable') {
+                foreach ($current as $miembro) {
+                    if ($miembro['rol'] === 'responsable' && (int) $miembro['usuario_id'] !== $targetId) {
+                        $anterior = $miembro;
+                        $pdo->prepare("UPDATE solicitud_asignaciones SET rol = 'apoyo' WHERE solicitud_id = ? AND usuario_id = ?")
+                            ->execute([$requestId, (int) $miembro['usuario_id']]);
+                    }
+                }
+            }
+            $pdo->prepare(
+                'INSERT INTO solicitud_asignaciones (solicitud_id, usuario_id, rol, nota, asignado_por) VALUES (?, ?, ?, ?, ?)
+                 ON DUPLICATE KEY UPDATE rol = VALUES(rol), nota = VALUES(nota), asignado_por = VALUES(asignado_por), asignado_en = CURRENT_TIMESTAMP'
+            )->execute([$requestId, $targetId, $rol, $nota !== '' ? $nota : null, (int) $user['id']]);
+            $texto = "{$user['nombre']} asigno a {$staff[$targetId]['nombre']} como " . mb_strtolower(ASIGNACION_ROLES[$rol])
+                . ($rol === 'responsable' ? ' del seguimiento' : '') . '.'
+                . ($anterior ? " {$anterior['nombre']} pasa a apoyo." : '')
+                . ($nota !== '' ? "\nIndicacion: {$nota}" : '');
+            // Asignar un responsable pone la solicitud en proceso si aun estaba recibida.
+            $pasaAProceso = $rol === 'responsable' && $request['estado'] === 'recibido';
+            if ($pasaAProceso) {
+                $pdo->prepare("UPDATE solicitudes SET estado = 'proceso' WHERE id = ?")->execute([$requestId]);
+                $texto .= "\nLa solicitud pasa a En proceso.";
+            }
+            $registrar($texto, $pasaAProceso ? 'proceso' : null);
+            $pdo->commit();
+
+            if ((int) $targetId !== (int) $user['id']) {
+                notify_request_assignment($pdo, $menuDbName, $user, $requestId, $staff[$targetId], $rol, $nota);
+            }
+
+            header('Location: index.php?view=detalle&id=' . $requestId . '&message=' . urlencode(
+                $staff[$targetId]['nombre'] . ' quedo asignado(a) como ' . mb_strtolower(ASIGNACION_ROLES[$rol]) . '.'
+            ));
+            exit;
+        }
+
+        // Mi equipo: el jefe suma a su programa personas sin programa, o las quita.
+        if (in_array($action, ['agregar_miembro_equipo', 'quitar_miembro_equipo'], true)) {
+            if (!can_manage_own_team($user)) {
+                throw new RuntimeException('Solo el jefe de programa administra el personal de su programa.');
+            }
+            if (!$moduleIds) {
+                throw new RuntimeException('El modulo Solicitudes Internas no esta registrado en la base principal.');
+            }
+            $ownProgramId = (int) $user['programa_id'];
+            $targetId = (int) ($_POST['usuario_id'] ?? 0);
+            $targetStmt = $menuPdo->prepare('SELECT id, nombre, COALESCE(es_superadmin, 0) AS es_superadmin FROM usuarios WHERE id = ?');
+            $targetStmt->execute([$targetId]);
+            $target = $targetStmt->fetch();
+            if (!$target) {
+                throw new RuntimeException('Selecciona una persona de la lista.');
+            }
+            $programStmt = $pdo->prepare('SELECT programa_id FROM usuario_programa WHERE usuario_id = ?');
+            $programStmt->execute([$targetId]);
+            $targetProgramId = (int) $programStmt->fetchColumn();
+
+            if ($action === 'quitar_miembro_equipo') {
+                if ($targetProgramId !== $ownProgramId) {
+                    throw new RuntimeException('Esa persona no pertenece a tu programa.');
+                }
+                if ($targetId === (int) $user['id']) {
+                    throw new RuntimeException('No puedes quitarte de tu propio programa.');
+                }
+                $targetRole = module_role(['es_superadmin' => $target['es_superadmin'], 'permissions' => array_filter(explode(',', (string) $menuPdo->query(
+                    'SELECT GROUP_CONCAT(pe.nombre_permiso) FROM usuario_modulo um
+                     INNER JOIN rol_permiso rp ON rp.rol_id = um.rol_id INNER JOIN permisos pe ON pe.id = rp.permiso_id
+                     WHERE um.usuario_id = ' . $targetId . ' AND um.modulo_id IN (' . implode(',', array_map('intval', $moduleIds)) . ')'
+                )->fetchColumn()))]);
+                if (in_array($targetRole, ['jefe', 'director', 'superadmin'], true)) {
+                    throw new RuntimeException('Otro jefe o director solo lo cambia el administrador desde Usuarios.');
+                }
+                $pdo->prepare('DELETE FROM usuario_programa WHERE usuario_id = ? AND programa_id = ?')->execute([$targetId, $ownProgramId]);
+                header('Location: index.php?view=equipo&message=' . urlencode($target['nombre'] . ' ya no forma parte de tu programa. Conserva lo que ya tenia asignado.'));
+                exit;
+            }
+
+            if ((int) $target['es_superadmin'] === 1) {
+                throw new RuntimeException('Un superadmin no se agrega a un programa desde aqui.');
+            }
+            if ($targetProgramId === $ownProgramId) {
+                throw new RuntimeException($target['nombre'] . ' ya forma parte de tu programa.');
+            }
+            if ($targetProgramId > 0) {
+                throw new RuntimeException($target['nombre'] . ' pertenece a otro programa. Pide al administrador que lo cambie desde Usuarios.');
+            }
+
+            // Sin acceso al modulo: se le da con el rol de colaborador. Con acceso, conserva su rol.
+            $roleStmt = $menuPdo->prepare(
+                'SELECT rol_id FROM usuario_modulo WHERE usuario_id = ? AND modulo_id IN (' . implode(',', array_fill(0, count($moduleIds), '?')) . ') LIMIT 1'
+            );
+            $roleStmt->execute(array_merge([$targetId], $moduleIds));
+            $currentRole = $roleStmt->fetch();
+            if (!$currentRole || empty($currentRole['rol_id'])) {
+                $colaboradorRoleId = colaborador_role_id($menuPdo);
+                if ($colaboradorRoleId === null) {
+                    throw new RuntimeException('No hay un rol de colaborador con permisos de Solicitudes internas. Pide al administrador que lo cree.');
+                }
+                require_once __DIR__ . '/../login/config/roles_modulo.php';
+                foreach ($moduleIds as $moduloId) {
+                    cengi_rm_asignar($menuPdo, $targetId, $moduloId, $colaboradorRoleId);
+                }
+            }
+            save_user_program($pdo, $targetId, $ownProgramId);
+
+            header('Location: index.php?view=equipo&message=' . urlencode($target['nombre'] . ' ahora forma parte de ' . ($user['programa'] ?? 'tu programa') . ': ya puedes asignarle solicitudes y tareas.'));
+            exit;
+        }
+
+        // Tareas de seguimiento de una solicitud.
+        if (in_array($action, ['crear_tarea', 'marcar_tarea', 'eliminar_tarea'], true)) {
+            if (!SOLICITUD_TAREAS) {
+                throw new RuntimeException('Las tareas aun no estan disponibles: falta actualizar la base de datos.');
+            }
+            $requestId = (int) ($_POST['solicitud_id'] ?? 0);
+            $stmt = $pdo->prepare('SELECT s.*, ' . asignacion_columns_sql((int) $user['id'], $menuDbName) . ' FROM solicitudes s WHERE s.id = ?');
+            $stmt->execute([$requestId]);
+            $request = $stmt->fetch();
+            if (!$request || !can_view_request($user, $request)) {
+                throw new RuntimeException('No se encontro la solicitud.');
+            }
+            if (in_array($request['estado'], ['completado', 'rechazado'], true)) {
+                throw new RuntimeException('La solicitud ya esta cerrada: sus tareas no se pueden cambiar.');
+            }
+            $volver = 'index.php?view=detalle&id=' . $requestId . '#tareas';
+            $registrarTarea = static function (string $texto) use ($pdo, $requestId, $user, $request): void {
+                $pdo->prepare(
+                    "INSERT INTO seguimientos (solicitud_id, usuario_id, estado, observacion, tipo) VALUES (?, ?, ?, ?, 'tarea')"
+                )->execute([$requestId, (int) $user['id'], $request['estado'], $texto]);
+            };
+
+            if ($action === 'crear_tarea') {
+                if (!can_manage_request($user, $request)) {
+                    throw new RuntimeException('Solo el jefe del programa o el responsable crean tareas.');
+                }
+                $titulo = trim((string) ($_POST['titulo'] ?? ''));
+                if ($titulo === '' || mb_strlen($titulo, 'UTF-8') > 255) {
+                    throw new RuntimeException('Describe la tarea (hasta 255 caracteres).');
+                }
+                $fechaLimite = trim((string) ($_POST['fecha_limite'] ?? ''));
+                if ($fechaLimite !== '') {
+                    $fechaObj = DateTimeImmutable::createFromFormat('!Y-m-d', $fechaLimite);
+                    if (!$fechaObj || $fechaObj->format('Y-m-d') !== $fechaLimite) {
+                        throw new RuntimeException('La fecha limite no es valida.');
+                    }
+                }
+                $asignadoId = (int) ($_POST['usuario_id'] ?? 0);
+                $asignado = null;
+                $sumarApoyo = false;
+                if ($asignadoId > 0) {
+                    // Solo personal del programa que recibio la solicitud.
+                    $staff = array_column(program_staff($pdo, $menuDbName, (int) $request['programa_destino_id'], $moduleIds), null, 'id');
+                    if (!isset($staff[$asignadoId])) {
+                        throw new RuntimeException('Solo puedes asignar tareas a personal del programa que recibio la solicitud.');
+                    }
+                    $asignado = $staff[$asignadoId];
+                    $equipo = array_column(request_team($pdo, $menuDbName, $requestId), 'rol', 'usuario_id');
+                    if (SOLICITUD_ASIGNACIONES && !isset($equipo[$asignadoId])) {
+                        if (!can_delegate_request($user, $request)) {
+                            throw new RuntimeException('Esa persona no esta en el equipo de la solicitud: pide al jefe del programa que la sume.');
+                        }
+                        $sumarApoyo = true;
+                    }
+                }
+
+                $pdo->beginTransaction();
+                $pdo->prepare(
+                    'INSERT INTO solicitud_tareas (solicitud_id, titulo, usuario_id, fecha_limite, creado_por) VALUES (?, ?, ?, ?, ?)'
+                )->execute([$requestId, $titulo, $asignado ? $asignadoId : null, $fechaLimite !== '' ? $fechaLimite : null, (int) $user['id']]);
+                if ($sumarApoyo) {
+                    // Para que vea la solicitud, entra al equipo como apoyo.
+                    $pdo->prepare(
+                        "INSERT INTO solicitud_asignaciones (solicitud_id, usuario_id, rol, asignado_por) VALUES (?, ?, 'apoyo', ?)"
+                    )->execute([$requestId, $asignadoId, (int) $user['id']]);
+                }
+                $registrarTarea("{$user['nombre']} agrego la tarea \"{$titulo}\""
+                    . ($asignado ? " para {$asignado['nombre']}" : '')
+                    . ($fechaLimite !== '' ? ' (limite ' . date('d/m/Y', strtotime($fechaLimite)) . ')' : '') . '.'
+                    . ($sumarApoyo ? " {$asignado['nombre']} se suma al equipo como apoyo." : ''));
+                $pdo->commit();
+
+                if ($asignado && $asignadoId !== (int) $user['id']) {
+                    notify_task_assignment($pdo, $menuDbName, $user, $requestId, $asignado, $titulo, $fechaLimite !== '' ? $fechaLimite : null);
+                }
+                header('Location: index.php?view=detalle&id=' . $requestId . '&message=' . urlencode('Tarea agregada.') . '#tareas');
+                exit;
+            }
+
+            $taskStmt = $pdo->prepare('SELECT * FROM solicitud_tareas WHERE id = ? AND solicitud_id = ?');
+            $taskStmt->execute([(int) ($_POST['tarea_id'] ?? 0), $requestId]);
+            $task = $taskStmt->fetch();
+            if (!$task) {
+                throw new RuntimeException('La tarea ya no existe.');
+            }
+
+            if ($action === 'eliminar_tarea') {
+                if (!can_manage_request($user, $request)) {
+                    throw new RuntimeException('Solo el jefe del programa o el responsable eliminan tareas.');
+                }
+                $pdo->beginTransaction();
+                $pdo->prepare('DELETE FROM solicitud_tareas WHERE id = ?')->execute([(int) $task['id']]);
+                $registrarTarea("{$user['nombre']} elimino la tarea \"{$task['titulo']}\".");
+                $pdo->commit();
+                header('Location: ' . $volver);
+                exit;
+            }
+
+            if (!can_check_task($user, $request, $task)) {
+                throw new RuntimeException('Solo la persona asignada o quien gestiona la solicitud marca esta tarea.');
+            }
+            $hecha = $task['completada_en'] === null;
+            $pdo->beginTransaction();
+            $pdo->prepare('UPDATE solicitud_tareas SET completada_en = ' . ($hecha ? 'NOW()' : 'NULL') . ', completada_por = ? WHERE id = ?')
+                ->execute([$hecha ? (int) $user['id'] : null, (int) $task['id']]);
+            $registrarTarea($hecha
+                ? "{$user['nombre']} completo la tarea \"{$task['titulo']}\"."
+                : "{$user['nombre']} reabrio la tarea \"{$task['titulo']}\".");
+            $pdo->commit();
+            header('Location: ' . $volver);
+            exit;
+        }
+
+        if (in_array($action, ['iniciar_analisis_idea','guardar_revision_idea', 'guardar_ponderacion_idea', 'decidir_idea', 'notificar_idea'], true)) {
             $ideaId = (int) ($_POST['idea_id'] ?? 0);
             $ideaStmt = $pdo->prepare('SELECT * FROM ideas WHERE id = ?');
             $ideaStmt->execute([$ideaId]);
@@ -668,7 +990,8 @@ if ($view === 'panel' && can_view_received_requests($user)) {
 $requestListColumns = "s.id, s.codigo, s.titulo, s.tipo, s.prioridad, s.estado, s.fecha_requerida, s.creado_en,
         s.solicitante_id, s.programa_destino_id, s.monto_estimado, LEFT(s.descripcion, 160) AS extracto,
         po.nombre AS programa_origen, pd.nombre AS programa_destino,
-        (SELECT MAX(sg.creado_en) FROM seguimientos sg WHERE sg.solicitud_id = s.id) AS ultima_actividad";
+        (SELECT MAX(sg.creado_en) FROM seguimientos sg WHERE sg.solicitud_id = s.id) AS ultima_actividad,
+        " . asignacion_columns_sql((int) $user['id'], $menuDbName);
 
 $visibleRequests = [];
 if ($view === 'mis') {
@@ -704,8 +1027,36 @@ if ($view === 'recibidas' && can_view_received_requests($user)) {
     $receivedRequests = $receivedListStmt->fetchAll();
 }
 
+// Solicitudes delegadas al usuario (responsable o apoyo); el contador va en el menu.
+$assignedRequests = [];
+$assignedOpenCount = 0;
+if (SOLICITUD_ASIGNACIONES) {
+    $assignedCountStmt = $pdo->prepare(
+        "SELECT COUNT(*) FROM solicitud_asignaciones sa
+         INNER JOIN solicitudes s ON s.id = sa.solicitud_id
+         WHERE sa.usuario_id = ? AND s.estado IN ('recibido', 'proceso')"
+    );
+    $assignedCountStmt->execute([(int) $user['id']]);
+    $assignedOpenCount = (int) $assignedCountStmt->fetchColumn();
+
+    if ($view === 'asignadas') {
+        [$assignedWhere, $assignedParams] = assigned_scope_sql($user);
+        $assignedStmt = $pdo->prepare(
+            "SELECT {$requestListColumns}, u.nombre AS solicitante
+             FROM solicitudes s
+             INNER JOIN {$menuDbName}.usuarios u ON u.id = s.solicitante_id
+             INNER JOIN programas po ON po.id = s.programa_origen_id
+             LEFT JOIN programas pd ON pd.id = s.programa_destino_id
+             WHERE {$assignedWhere}
+             ORDER BY s.creado_en DESC"
+        );
+        $assignedStmt->execute($assignedParams);
+        $assignedRequests = $assignedStmt->fetchAll();
+    }
+}
+
 // Solicitudes con novedades sin leer (para marcarlas en las listas).
-$unreadRequestIds = in_array($view, ['mis', 'recibidas'], true) ? unread_request_ids($pdo, $user) : [];
+$unreadRequestIds = in_array($view, ['mis', 'recibidas', 'asignadas'], true) ? unread_request_ids($pdo, $user) : [];
 
 $selectedDestination = null;
 foreach ($programs as $program) {
@@ -749,14 +1100,37 @@ if (can_manage_users($user) && $moduleIds) {
     $availableUsers = $availableStmt->fetchAll();
 }
 
+// Mi equipo (jefe de programa): personal de su programa, su carga y a quien puede sumar.
+$teamStaff = [];
+$teamCandidates = [];
+if ($view === 'equipo' && can_manage_own_team($user)) {
+    $teamStaff = program_staff($pdo, $menuDbName, (int) $user['programa_id'], $moduleIds);
+    $roleByUser = [];
+    foreach ($users ?: fetch_module_users($menuPdo, $pdo, $user) as $moduleUser) {
+        $roleByUser[(int) $moduleUser['id']] = $moduleUser;
+    }
+    foreach ($teamStaff as &$persona) {
+        $info = $roleByUser[(int) $persona['id']] ?? null;
+        $persona['rol_modulo'] = $info ? module_role($info) : 'ninguno';
+        $persona['nombre_rol'] = $info['nombre_rol'] ?? '';
+    }
+    unset($persona);
+    $teamCandidates = team_candidates($menuPdo, $pdo, $moduleIds);
+}
+
 $detail = null;
+$team = [];
+$staffOptions = [];
+$tasks = [];
+$taskAssignees = [];
 $followUps = [];
 $attachments = [];
 $requestAttachments = [];
 $attachmentsByFollowUp = [];
 if ($view === 'detalle' && isset($_GET['id'])) {
     $detailStmt = $pdo->prepare(
-        "SELECT s.*, u.nombre AS solicitante, po.nombre AS programa_origen, pd.nombre AS programa_destino
+        "SELECT s.*, u.nombre AS solicitante, po.nombre AS programa_origen, pd.nombre AS programa_destino,
+                " . asignacion_columns_sql((int) $user['id'], $menuDbName) . "
          FROM solicitudes s
          INNER JOIN {$menuDbName}.usuarios u ON u.id = s.solicitante_id
          INNER JOIN programas po ON po.id = s.programa_origen_id
@@ -775,8 +1149,22 @@ if ($view === 'detalle' && isset($_GET['id'])) {
         // Abrir la solicitud marca como leidas sus notificaciones.
         mark_notifications_read($pdo, $user, (int) $detail['id']);
 
+        // Equipo de seguimiento y, para el jefe, el personal de su programa que puede asignar.
+        $team = request_team($pdo, $menuDbName, (int) $detail['id']);
+        $staffOptions = (SOLICITUD_ASIGNACIONES || SOLICITUD_TAREAS) && can_manage_request($user, $detail) && $detail['programa_destino_id']
+            ? program_staff($pdo, $menuDbName, (int) $detail['programa_destino_id'], $moduleIds)
+            : [];
+        $tasks = request_tasks($pdo, $menuDbName, (int) $detail['id']);
+        // Personas a las que se puede asignar una tarea: el jefe elige a cualquiera de su
+        // programa (entra al equipo como apoyo); el responsable, solo al equipo ya armado.
+        $taskAssignees = $staffOptions;
+        if (SOLICITUD_ASIGNACIONES && !can_delegate_request($user, $detail)) {
+            $enEquipo = array_flip(array_map('intval', array_column($team, 'usuario_id')));
+            $taskAssignees = array_values(array_filter($staffOptions, static fn(array $p): bool => isset($enEquipo[(int) $p['id']])));
+        }
+
         $followStmt = $pdo->prepare(
-            "SELECT sg.*, u.nombre
+            "SELECT sg.*, " . seguimiento_tipo_sql() . " AS tipo_evento, u.nombre
              FROM seguimientos sg
              INNER JOIN {$menuDbName}.usuarios u ON u.id = sg.usuario_id
              WHERE sg.solicitud_id = ?
@@ -908,7 +1296,9 @@ $sidebarTitles = [
     'panel' => ['Panel', 'Resumen de solicitudes visibles para tu usuario'],
     'mis' => ['Enviadas', 'Solicitudes que has enviado'],
     'recibidas' => ['Recibidas', 'Solicitudes recibidas por tu programa'],
+    'asignadas' => ['Asignadas a mi', 'Solicitudes que te delegaron para dar seguimiento o apoyar'],
     'usuarios' => ['Usuarios', 'Usuarios del modulo'],
+    'equipo' => ['Mi equipo', 'Personal de tu programa al que puedes asignar solicitudes y tareas'],
     'programas' => ['Programas', 'Programas y direcciones'],
     'correos' => ['Correos', 'Avisos por correo de las solicitudes'],
     'nueva' => ['Nueva solicitud', 'Registra una nueva solicitud'],
@@ -964,6 +1354,17 @@ $userInitials = $userInitials !== '' ? $userInitials : 'U';
                 <?php if (can_view_received_requests($user)): ?>
                     <a href="index.php?view=recibidas" class="sidebar-nav-item <?= e($active('recibidas')) ?>">
                         <i class="ti ti-inbox"></i><span>Recibidas</span>
+                    </a>
+                <?php endif; ?>
+                <?php if (SOLICITUD_ASIGNACIONES): ?>
+                    <a href="index.php?view=asignadas" class="sidebar-nav-item <?= e($active('asignadas')) ?>">
+                        <i class="ti ti-user-check"></i><span>Asignadas a mi</span>
+                        <?php if ($assignedOpenCount > 0): ?><span class="nav-count" title="Abiertas"><?= $assignedOpenCount ?></span><?php endif; ?>
+                    </a>
+                <?php endif; ?>
+                <?php if (can_manage_own_team($user)): ?>
+                    <a href="index.php?view=equipo" class="sidebar-nav-item <?= e($active('equipo')) ?>">
+                        <i class="ti ti-users-group"></i><span>Mi equipo</span>
                     </a>
                 <?php endif; ?>
                 <?php if (can_create_requests($user)): ?>
@@ -1295,6 +1696,116 @@ $userInitials = $userInitials !== '' ? $userInitials : 'U';
             <?php render_table($receivedRequests, 'tabla-recibidas', $user, true, $unreadRequestIds, 'abiertas'); ?>
         <?php endif; ?>
 
+        <?php if ($view === 'asignadas'): ?>
+            <div class="section-header">
+                <div>
+                    <div class="section-title">Asignadas a mi</div>
+                    <div class="section-sub">Solicitudes que el jefe de tu programa te delego. Como <strong>responsable</strong> registras el avance, cambias el estado y reprogramas la fecha; como <strong>apoyo</strong> aportas comentarios y documentos.</div>
+                </div>
+            </div>
+            <?php if (!$assignedRequests): ?>
+                <div class="panel-empty"><i class="ti ti-mood-smile"></i>No tienes solicitudes asignadas por ahora.</div>
+            <?php else: ?>
+                <?php render_table($assignedRequests, 'tabla-asignadas', $user, true, $unreadRequestIds, 'abiertas'); ?>
+            <?php endif; ?>
+        <?php endif; ?>
+
+        <?php if ($view === 'equipo'): ?>
+            <?php if (!can_manage_own_team($user)): ?>
+                <div class="alert error">Solo el jefe de un programa administra su equipo.</div>
+            <?php else: ?>
+                <div class="section-header">
+                    <div>
+                        <div class="section-title">Mi equipo · <?= e($user['programa'] ?? '') ?></div>
+                        <div class="section-sub">Solo el personal de tu programa aparece al delegar una solicitud o asignar una tarea.</div>
+                    </div>
+                </div>
+
+                <div class="team-page">
+                    <section class="panel-card team-add-card">
+                        <div class="panel-card-head">
+                            <div>
+                                <div class="panel-card-title"><i class="ti ti-user-plus"></i>Agregar a mi programa</div>
+                                <div class="panel-card-sub">Personas de la plataforma que aun no tienen programa en este modulo.</div>
+                            </div>
+                        </div>
+                        <?php if (!$teamCandidates): ?>
+                            <p class="form-hint">Todas las personas de la plataforma ya tienen un programa. Si alguien de otro programa debe pasar al tuyo, pidelo al administrador (Usuarios).</p>
+                        <?php else: ?>
+                            <form method="post" class="team-add-form"><?= csrf_field() ?>
+                                <input type="hidden" name="action" value="agregar_miembro_equipo">
+                                <div class="form-group user-search">
+                                    <label class="form-label" for="agregar_usuario_buscar">Persona <span class="req">*</span></label>
+                                    <input type="text" class="form-control" id="agregar_usuario_buscar" placeholder="Buscar por nombre o correo..." autocomplete="off"
+                                           data-users="<?= e(json_encode(array_map(
+                                               static fn(array $u): array => ['id' => (int) $u['id'], 'label' => $u['nombre'] . ' — ' . $u['correo'] . ((int) $u['tiene_modulo'] ? '' : ' (sin acceso al modulo)')],
+                                               $teamCandidates
+                                           ), JSON_UNESCAPED_UNICODE)) ?>">
+                                    <input type="hidden" id="agregar_usuario_id" name="usuario_id" required>
+                                    <div class="user-search-results" id="agregar_usuario_resultados" hidden></div>
+                                    <div class="form-hint" id="agregar_usuario_hint">Escribe y elige de la lista. Si no tenia acceso al modulo, entra como colaborador.</div>
+                                </div>
+                                <div class="actions">
+                                    <button class="btn-primary" type="submit" id="agregar_usuario_submit"><i class="ti ti-user-plus"></i>Agregar a <?= e($user['programa'] ?? 'mi programa') ?></button>
+                                </div>
+                            </form>
+                        <?php endif; ?>
+                    </section>
+
+                    <section class="panel-card">
+                        <div class="panel-card-head">
+                            <div>
+                                <div class="panel-card-title"><i class="ti ti-users-group"></i>Personal del programa <span class="count-pill"><?= count($teamStaff) ?></span></div>
+                                <div class="panel-card-sub">Carga actual: solicitudes abiertas asignadas y tareas pendientes.</div>
+                            </div>
+                            <?php if (count($teamStaff) > 6): ?>
+                                <input type="search" class="form-control team-filter" placeholder="Filtrar..." data-filter-list="#team-staff-list" aria-label="Filtrar personal">
+                            <?php endif; ?>
+                        </div>
+                        <?php if (!$teamStaff): ?>
+                            <p class="form-hint">Aun no hay personal en tu programa. Agrega a las personas de tu equipo para poder delegarles solicitudes.</p>
+                        <?php else: ?>
+                            <?php $maxCarga = max(1, ...array_map(static fn(array $p): int => (int) $p['abiertas'] + (int) $p['tareas'], $teamStaff)); ?>
+                            <ul class="staff-list" id="team-staff-list">
+                                <?php foreach ($teamStaff as $persona): ?>
+                                    <?php
+                                    $iniciales = '';
+                                    foreach (array_slice(preg_split('/\s+/', trim((string) $persona['nombre']), -1, PREG_SPLIT_NO_EMPTY), 0, 2) as $parte) {
+                                        $iniciales .= mb_strtoupper(mb_substr($parte, 0, 1, 'UTF-8'), 'UTF-8');
+                                    }
+                                    $carga = (int) $persona['abiertas'] + (int) $persona['tareas'];
+                                    $esYo = (int) $persona['id'] === (int) $user['id'];
+                                    $esJefe = in_array($persona['rol_modulo'], ['jefe', 'director', 'superadmin'], true);
+                                    ?>
+                                    <li class="staff-row" data-filter-text="<?= e(mb_strtolower($persona['nombre'] . ' ' . $persona['correo'], 'UTF-8')) ?>">
+                                        <span class="team-avatar"><?= e($iniciales ?: '?') ?></span>
+                                        <div class="staff-info">
+                                            <strong><?= e($persona['nombre']) ?><?= $esYo ? ' <small>(tu)</small>' : '' ?></strong>
+                                            <small><?= e($persona['correo']) ?></small>
+                                        </div>
+                                        <span class="role-badge role-<?= e($persona['rol_modulo']) ?>"><?= e($persona['nombre_rol'] ?: module_role_label($persona['rol_modulo'])) ?></span>
+                                        <div class="staff-load" title="<?= e(staff_load_label($persona)) ?>">
+                                            <span class="staff-load-bar"><span style="width: <?= (int) round(100 * $carga / $maxCarga) ?>%"></span></span>
+                                            <small><?= e(staff_load_label($persona)) ?></small>
+                                        </div>
+                                        <div class="staff-actions">
+                                            <?php if (!$esYo && !$esJefe): ?>
+                                                <form method="post" onsubmit="return confirm('¿Quitar a <?= e(addslashes((string) $persona['nombre'])) ?> de tu programa? Conserva lo que ya tiene asignado.');"><?= csrf_field() ?>
+                                                    <input type="hidden" name="action" value="quitar_miembro_equipo">
+                                                    <input type="hidden" name="usuario_id" value="<?= (int) $persona['id'] ?>">
+                                                    <button type="submit" class="btn-icon is-danger" title="Quitar de mi programa" aria-label="Quitar a <?= e($persona['nombre']) ?>"><i class="ti ti-user-minus"></i></button>
+                                                </form>
+                                            <?php endif; ?>
+                                        </div>
+                                    </li>
+                                <?php endforeach; ?>
+                            </ul>
+                        <?php endif; ?>
+                    </section>
+                </div>
+            <?php endif; ?>
+        <?php endif; ?>
+
         <?php if ($view === 'usuarios'): ?>
             <?php if (!can_view_users($user)): ?>
                 <div class="alert error">No tienes permiso para ver usuarios.</div>
@@ -1393,6 +1904,67 @@ $userInitials = $userInitials !== '' ? $userInitials : 'U';
                     </form>
                 <?php endif; ?>
 
+                <?php
+                // Resumen por programa: personas, jefe(s) y carga; es lo que despues
+                // aparece al delegar solicitudes y tareas (solo personal del programa).
+                $userLoads = staff_loads($pdo);
+                $usersPerProgram = [];
+                $programHeads = [];
+                $programLoad = [];
+                foreach ($users as $userItem) {
+                    $pid = (int) ($userItem['programa_id'] ?? 0);
+                    $usersPerProgram[$pid] = ($usersPerProgram[$pid] ?? 0) + 1;
+                    $carga = $userLoads[(int) $userItem['id']] ?? [];
+                    $programLoad[$pid] = ($programLoad[$pid] ?? 0) + (int) ($carga['abiertas'] ?? 0) + (int) ($carga['tareas'] ?? 0);
+                    if ($pid > 0 && in_array(module_role($userItem), ['jefe', 'director'], true)) {
+                        $programHeads[$pid][] = $userItem['nombre'];
+                    }
+                }
+                $programsWithoutHead = array_filter($programs, static fn(array $p): bool => empty($programHeads[(int) $p['id']]));
+                ?>
+                <section class="program-summary" aria-label="Personal por programa">
+                    <div class="program-summary-head">
+                        <div>
+                            <strong><i class="ti ti-sitemap"></i>Personal por programa</strong>
+                            <span>Al delegar una solicitud o asignar una tarea solo aparece el personal de su programa. Cada jefe completa el suyo en <b>Mi equipo</b>.</span>
+                        </div>
+                        <?php if ($programsWithoutHead): ?>
+                            <span class="program-summary-warn"><i class="ti ti-alert-triangle"></i><?= count($programsWithoutHead) ?> programa<?= count($programsWithoutHead) === 1 ? '' : 's' ?> sin jefe: nadie puede delegar sus solicitudes</span>
+                        <?php endif; ?>
+                    </div>
+                    <div class="program-summary-grid">
+                        <?php foreach ($programs as $program): ?>
+                            <?php $pid = (int) $program['id']; $sinJefe = empty($programHeads[$pid]); ?>
+                            <button type="button" class="program-chip<?= $sinJefe ? ' is-warn' : '' ?>" data-program-pick="<?= $pid ?>" title="Ver el personal de <?= e($program['nombre']) ?>">
+                                <span class="program-chip-name"><?= e($program['nombre']) ?></span>
+                                <span class="program-chip-head"><i class="ti ti-<?= $sinJefe ? 'user-exclamation' : 'user-star' ?>"></i><?= $sinJefe ? 'Sin jefe asignado' : e(implode(', ', $programHeads[$pid])) ?></span>
+                                <span class="program-chip-stats">
+                                    <span><i class="ti ti-users"></i><?= (int) ($usersPerProgram[$pid] ?? 0) ?></span>
+                                    <span title="Solicitudes abiertas y tareas pendientes asignadas"><i class="ti ti-briefcase"></i><?= (int) ($programLoad[$pid] ?? 0) ?></span>
+                                </span>
+                            </button>
+                        <?php endforeach; ?>
+                        <?php if (!empty($usersPerProgram[0])): ?>
+                            <button type="button" class="program-chip is-none" data-program-pick="0" title="Usuarios sin programa: no se les puede delegar nada">
+                                <span class="program-chip-name">Sin programa</span>
+                                <span class="program-chip-head"><i class="ti ti-user-question"></i>No pueden recibir solicitudes ni tareas</span>
+                                <span class="program-chip-stats"><span><i class="ti ti-users"></i><?= (int) $usersPerProgram[0] ?></span></span>
+                            </button>
+                        <?php endif; ?>
+                    </div>
+                </section>
+
+                <div class="users-toolbar">
+                    <input type="search" class="form-control" placeholder="Buscar por nombre o correo..." data-filter-list="#users-table-body" aria-label="Buscar usuario">
+                    <select class="form-control" data-filter-program="#users-table-body" aria-label="Filtrar por programa">
+                        <option value="">Todos los programas (<?= count($users) ?>)</option>
+                        <?php foreach ($programs as $program): ?>
+                            <option value="<?= (int) $program['id'] ?>"><?= e($program['nombre']) ?> (<?= (int) ($usersPerProgram[(int) $program['id']] ?? 0) ?>)</option>
+                        <?php endforeach; ?>
+                        <option value="0">Sin programa (<?= (int) ($usersPerProgram[0] ?? 0) ?>)</option>
+                    </select>
+                </div>
+
                 <div class="table-card">
                     <div class="table-wrap">
                         <table>
@@ -1403,19 +1975,20 @@ $userInitials = $userInitials !== '' ? $userInitials : 'U';
                                 <th>Ingenio</th>
                                 <th>Programa</th>
                                 <th>Rol</th>
+                                <th>Carga</th>
                                 <?php if (can_manage_users($user)): ?><th>Acciones</th><?php endif; ?>
                             </tr>
                             </thead>
-                            <tbody>
+                            <tbody id="users-table-body">
                             <?php if (!$users): ?>
-                                <tr><td colspan="<?= can_manage_users($user) ? 6 : 5 ?>">No hay usuarios para mostrar.</td></tr>
+                                <tr><td colspan="<?= can_manage_users($user) ? 7 : 6 ?>">No hay usuarios para mostrar.</td></tr>
                             <?php endif; ?>
                             <?php foreach ($users as $userItem): ?>
                                 <?php
                                 $formId = 'usuario-programa-form-' . (int) $userItem['id'];
                                 $itemRole = module_role($userItem);
                                 ?>
-                                <tr>
+                                <tr data-filter-text="<?= e(mb_strtolower($userItem['nombre'] . ' ' . $userItem['correo'], 'UTF-8')) ?>" data-program="<?= (int) ($userItem['programa_id'] ?? 0) ?>">
                                     <td>
                                         <?php if (can_manage_users($user)): ?><form id="<?= e($formId) ?>" method="post"><?= csrf_field() ?></form><?php endif; ?>
                                         <?= e($userItem['nombre']) ?>
@@ -1456,6 +2029,8 @@ $userInitials = $userInitials !== '' ? $userInitials : 'U';
                                             <?php endif; ?>
                                         <?php endif; ?>
                                     </td>
+                                    <?php $cargaUsuario = $userLoads[(int) $userItem['id']] ?? []; ?>
+                                    <td class="user-load<?= $cargaUsuario ? '' : ' is-empty' ?>"><?= e(staff_load_label($cargaUsuario)) ?></td>
                                     <?php if (can_manage_users($user)): ?>
                                         <td>
                                             <div class="row-actions">
@@ -1827,7 +2402,7 @@ $userInitials = $userInitials !== '' ? $userInitials : 'U';
                                 <?php foreach ($mailLog as $logRow): ?>
                                     <tr>
                                         <td><?= e(date('d/m/Y H:i', strtotime((string) $logRow['creado_en']))) ?></td>
-                                        <td><?= e(['nueva' => 'Nueva', 'avance' => 'Avance', 'prueba' => 'Prueba'][$logRow['tipo']] ?? $logRow['tipo']) ?></td>
+                                        <td><?= e(['nueva' => 'Nueva', 'avance' => 'Avance', 'asignacion' => 'Asignación', 'prueba' => 'Prueba'][$logRow['tipo']] ?? $logRow['tipo']) ?></td>
                                         <td><?= e((string) $logRow['solicitud_codigo']) ?></td>
                                         <td><?= e($logRow['destinatario']) ?></td>
                                         <td><?= e($logRow['asunto']) ?></td>
@@ -1944,13 +2519,6 @@ $userInitials = $userInitials !== '' ? $userInitials : 'U';
             <?php if (!$detail): ?>
                 <div class="alert error">No se encontro la solicitud.</div>
             <?php else: ?>
-                <div class="section-header">
-                    <div>
-                        <div class="section-title"><?= e($detail['codigo']) ?> · <?= e($detail['titulo']) ?></div>
-                        <div class="section-sub"><?= badge_tipo($detail['tipo']) ?> <?= badge_estado($detail['estado']) ?> <?= badge_prioridad($detail['prioridad']) ?></div>
-                    </div>
-                    <a class="btn-outline" data-back-to-list href="index.php?view=<?= (int) $detail['solicitante_id'] === (int) $user['id'] ? 'mis' : 'recibidas' ?>">Volver</a>
-                </div>
                 <?php
                 $estadoActual = (string) $detail['estado'];
                 $abierta = !in_array($estadoActual, ['completado', 'rechazado'], true);
@@ -1964,97 +2532,373 @@ $userInitials = $userInitials !== '' ? $userInitials : 'U';
                 };
                 $pasosEstado = ['recibido' => 'Recibido', 'proceso' => 'En proceso', $estadoActual === 'rechazado' ? 'rechazado' : 'completado' => $estadoActual === 'rechazado' ? 'Rechazado' : 'Completado'];
                 $indiceActual = array_search($estadoActual, array_keys($pasosEstado), true);
+                $puedeDelegar = SOLICITUD_ASIGNACIONES && can_delegate_request($user, $detail);
+                $puedeGestionar = can_manage_request($user, $detail);
+                $volverA = (int) $detail['solicitante_id'] === (int) $user['id'] ? 'mis' : (!empty($detail['mi_asignacion']) && !can_delegate_request($user, $detail) ? 'asignadas' : 'recibidas');
+                $tareasHechas = count(array_filter($tasks, static fn(array $t): bool => $t['completada_en'] !== null));
+                $iniciales = static function (string $nombre): string {
+                    $out = '';
+                    foreach (array_slice(preg_split('/\s+/', trim($nombre), -1, PREG_SPLIT_NO_EMPTY), 0, 2) as $parte) {
+                        $out .= mb_strtoupper(mb_substr($parte, 0, 1, 'UTF-8'), 'UTF-8');
+                    }
+                    return $out !== '' ? $out : '?';
+                };
+                $conteoEventos = ['seguimiento' => 0, 'aporte' => 0, 'asignacion' => 0, 'tarea' => 0];
+                foreach ($followUps as $followUp) {
+                    $tipoEvento = (string) ($followUp['tipo_evento'] ?? 'seguimiento');
+                    $conteoEventos[$tipoEvento] = ($conteoEventos[$tipoEvento] ?? 0) + 1;
+                }
                 ?>
-                <section class="form-card">
-                    <ol class="request-progress" aria-label="Estado de la solicitud">
-                        <?php foreach (array_keys($pasosEstado) as $i => $clave): ?>
-                            <li class="<?= $i < $indiceActual || ($i === $indiceActual && !$abierta) ? 'is-done' : ($i === $indiceActual ? 'is-current' : '') ?> <?= $clave === 'rechazado' ? 'is-rejected' : '' ?>" <?= $i === $indiceActual ? 'aria-current="step"' : '' ?>>
-                                <span><?= $clave === 'rechazado' ? '<i class="ti ti-x"></i>' : ($i < $indiceActual || !$abierta ? '<i class="ti ti-check"></i>' : $i + 1) ?></span><?= e($pasosEstado[$clave]) ?>
-                            </li>
-                        <?php endforeach; ?>
-                    </ol>
 
-                    <div class="detail-grid">
-                        <div><div class="detail-label">Solicitante</div><div class="detail-value"><?= e($detail['solicitante']) ?></div></div>
-                        <div><div class="detail-label">Programa origen → destino</div><div class="detail-value"><?= e($detail['programa_origen']) ?> → <?= e($detail['programa_destino'] ?: 'No aplica') ?></div></div>
-                        <div><div class="detail-label">Creada</div><div class="detail-value"><?= e(date('d/m/Y H:i', strtotime((string) $detail['creado_en']))) ?></div></div>
+                <!-- ===== Encabezado ===== -->
+                <section class="request-head">
+                    <div class="request-head-top">
+                        <a class="request-back" data-back-to-list href="index.php?view=<?= e($volverA) ?>"><i class="ti ti-arrow-left"></i>Volver</a>
+                        <div class="request-tools">
+                            <button type="button" class="btn-outline btn-sm" data-copy-link title="Copiar el enlace de esta solicitud"><i class="ti ti-link"></i><span>Copiar enlace</span></button>
+                            <button type="button" class="btn-outline btn-sm" onclick="window.print()" title="Imprimir o guardar en PDF"><i class="ti ti-printer"></i><span>Imprimir</span></button>
+                        </div>
+                    </div>
+                    <div class="request-head-main">
                         <div>
-                            <div class="detail-label">Fecha requerida</div>
-                            <div class="detail-value">
-                                <?= $detail['fecha_requerida'] ? e(date('d/m/Y', strtotime((string) $detail['fecha_requerida']))) : 'Sin fecha' ?>
+                            <span class="request-code"><?= e($detail['codigo']) ?></span>
+                            <h1 class="request-title"><?= e($detail['titulo']) ?></h1>
+                            <div class="request-badges">
+                                <?= badge_tipo($detail['tipo']) ?> <?= badge_estado($detail['estado']) ?> <?= badge_prioridad($detail['prioridad']) ?>
                                 <?php if ($plazo): ?><span class="due-chip <?= e($plazo[0]) ?>"><i class="ti ti-clock"></i><?= e($plazo[1]) ?></span><?php endif; ?>
+                                <?php if (!empty($detail['mi_asignacion'])): ?><span class="assign-chip is-<?= e($detail['mi_asignacion']) ?>"><i class="ti ti-<?= $detail['mi_asignacion'] === 'responsable' ? 'flag' : 'lifebuoy' ?>"></i><?= $detail['mi_asignacion'] === 'responsable' ? 'Te toca dar seguimiento' : 'Eres apoyo' ?></span><?php endif; ?>
                             </div>
                         </div>
-                        <?php if ($detail['tipo'] === 'compra' || $detail['proveedor_sugerido'] || $detail['monto_estimado'] !== null): ?>
-                            <div><div class="detail-label">Proveedor sugerido</div><div class="detail-value"><?= e($detail['proveedor_sugerido'] ?: 'Sin proveedor sugerido') ?></div></div>
-                            <div><div class="detail-label">Monto estimado</div><div class="detail-value"><?= $detail['monto_estimado'] !== null ? '<strong>Q ' . e(number_format((float) $detail['monto_estimado'], 2)) . '</strong>' : 'Sin monto' ?></div></div>
-                        <?php endif; ?>
-                        <div class="form-full"><div class="detail-label">Descripcion</div><div class="detail-value detail-text"><?= nl2br(e($detail['descripcion'])) ?></div></div>
+                        <ol class="request-progress" aria-label="Estado de la solicitud">
+                            <?php foreach (array_keys($pasosEstado) as $i => $clave): ?>
+                                <li class="<?= $i < $indiceActual || ($i === $indiceActual && !$abierta) ? 'is-done' : ($i === $indiceActual ? 'is-current' : '') ?> <?= $clave === 'rechazado' ? 'is-rejected' : '' ?>" <?= $i === $indiceActual ? 'aria-current="step"' : '' ?>>
+                                    <span><?= $clave === 'rechazado' ? '<i class="ti ti-x"></i>' : ($i < $indiceActual || !$abierta ? '<i class="ti ti-check"></i>' : $i + 1) ?></span><?= e($pasosEstado[$clave]) ?>
+                                </li>
+                            <?php endforeach; ?>
+                        </ol>
                     </div>
+                </section>
 
-                    <?php if ($requestAttachments): ?>
-                        <div class="section-sub">Adjuntos de la solicitud (<?= count($requestAttachments) ?>)</div>
-                        <div class="attachment-list">
-                            <?php foreach ($requestAttachments as $attachment): ?><?= adjunto_link($attachment) ?><?php endforeach; ?>
-                        </div>
-                    <?php endif; ?>
+                <div class="request-layout">
+                    <!-- ===== Columna principal ===== -->
+                    <div class="request-col-main">
+                        <section class="panel-card">
+                            <div class="panel-card-head">
+                                <div class="panel-card-title"><i class="ti ti-file-description"></i>Descripcion</div>
+                            </div>
+                            <div class="detail-text request-description"><?= nl2br(e($detail['descripcion'])) ?></div>
+                            <?php if ($requestAttachments): ?>
+                                <div class="detail-label request-subhead">Adjuntos de la solicitud (<?= count($requestAttachments) ?>)</div>
+                                <div class="attachment-list">
+                                    <?php foreach ($requestAttachments as $attachment): ?><?= adjunto_link($attachment) ?><?php endforeach; ?>
+                                </div>
+                            <?php endif; ?>
+                        </section>
 
-                    <div class="section-sub">Historial de seguimiento (<?= count($followUps) ?>)</div>
-                    <div class="timeline">
-                        <?php foreach ($followUps as $followUp): ?>
-                            <div class="timeline-item is-<?= e($followUp['estado']) ?>">
-                                <div class="timeline-title"><?= badge_estado((string) $followUp['estado']) ?> <?= e($followUp['nombre']) ?></div>
-                                <div class="timeline-meta"><?= e(date('d/m/Y H:i', strtotime($followUp['creado_en']))) ?></div>
-                                <?php if ($followUp['observacion']): ?><div class="timeline-obs"><?= nl2br(e($followUp['observacion'])) ?></div><?php endif; ?>
-                                <?php if (!empty($attachmentsByFollowUp[(int) $followUp['id']])): ?>
-                                    <div class="attachment-list"><?php foreach ($attachmentsByFollowUp[(int) $followUp['id']] as $attachment): ?><?= adjunto_link($attachment) ?><?php endforeach; ?></div>
+                        <?php if (!$puedeGestionar && module_role($user) === 'director'): ?>
+                            <div class="readonly-note"><i class="ti ti-eye"></i>Solo lectura: como director puedes consultar esta solicitud, pero solo cambias el estado de las dirigidas a <?= e(DIRECTOR_PROGRAM_NAME) ?>.</div>
+                        <?php endif; ?>
+
+                        <?php if ($puedeGestionar && $detail['estado'] !== 'completado'): ?>
+                            <?php
+                            // Si hubo error al guardar, se conserva lo que se habia escrito.
+                            $postSeguimiento = $error !== '' && ($_POST['action'] ?? '') === 'actualizar_estado';
+                            $estadoSugerido = $postSeguimiento ? (string) ($_POST['estado'] ?? $estadoActual) : ($estadoActual === 'recibido' ? 'proceso' : $estadoActual);
+                            ?>
+                            <form method="post" enctype="multipart/form-data" class="panel-card request-update" id="registrar" data-request-update data-estado-actual="<?= e($estadoActual) ?>"><?= csrf_field() ?>
+                                <input type="hidden" name="action" value="actualizar_estado">
+                                <input type="hidden" name="solicitud_id" value="<?= (int) $detail['id'] ?>">
+                                <div class="panel-card-head">
+                                    <div>
+                                        <div class="panel-card-title"><i class="ti ti-pencil-plus"></i>Registrar seguimiento</div>
+                                        <div class="panel-card-sub">El solicitante vera el estado, la observacion y los documentos.</div>
+                                    </div>
+                                </div>
+                                <div class="status-choice" role="radiogroup" aria-label="Nuevo estado">
+                                    <?php foreach (['recibido' => ['Recibido', 'ti-inbox'], 'proceso' => ['En proceso', 'ti-progress'], 'completado' => ['Completado', 'ti-circle-check'], 'rechazado' => ['Rechazado', 'ti-circle-x']] as $valor => [$etiqueta, $icono]): ?>
+                                        <label class="is-<?= $valor ?>">
+                                            <input type="radio" name="estado" value="<?= $valor ?>" <?= $estadoSugerido === $valor ? 'checked' : '' ?>>
+                                            <span><i class="ti <?= $icono ?>"></i><?= $etiqueta ?><?= $valor === $estadoActual ? ' <small>(actual)</small>' : '' ?></span>
+                                        </label>
+                                    <?php endforeach; ?>
+                                </div>
+                                <p class="form-hint" data-estado-hint></p>
+                                <?php if ($tasks && $tareasHechas < count($tasks)): ?>
+                                    <p class="form-hint form-hint-warn" data-tareas-pendientes="<?= count($tasks) - $tareasHechas ?>" hidden><i class="ti ti-alert-triangle"></i>Quedan <?= count($tasks) - $tareasHechas ?> tarea(s) pendiente(s). Puedes completar la solicitud igual, pero revisalas.</p>
+                                <?php endif; ?>
+                                <div class="form-grid">
+                                    <div class="form-group">
+                                        <label class="form-label" for="fecha_entrega">Fecha de entrega</label>
+                                        <input class="form-control" type="date" id="fecha_entrega" name="fecha_entrega" min="<?= e(min(date('Y-m-d'), (string) ($detail['fecha_requerida'] ?: date('Y-m-d')))) ?>" value="<?= e($postSeguimiento ? (string) ($_POST['fecha_entrega'] ?? '') : (string) ($detail['fecha_requerida'] ?? '')) ?>" data-fecha-actual="<?= e((string) ($detail['fecha_requerida'] ?? '')) ?>">
+                                        <small class="form-hint">Cambiala si la entrega depende de terceros (p. ej. un proveedor). Se pedira el motivo.</small>
+                                    </div>
+                                    <div class="form-group form-full">
+                                        <label class="form-label" for="observacion">Observacion <span data-obs-required class="hidden">(obligatoria)</span></label>
+                                        <textarea class="form-control" id="observacion" name="observacion" rows="3" maxlength="4000" placeholder="Comentario visible para el solicitante."><?= $postSeguimiento ? e((string) ($_POST['observacion'] ?? '')) : '' ?></textarea>
+                                    </div>
+                                    <div class="form-group form-full">
+                                        <label class="form-label" for="seguimiento_adjuntos">Documentos de respaldo</label>
+                                        <?php render_dropzone('seguimiento_adjuntos', 'seguimiento_adjuntos'); ?>
+                                        <?php if ($postSeguimiento): ?><small class="form-hint form-hint-error">Vuelve a seleccionar los archivos: no se conservan si hubo un error.</small><?php endif; ?>
+                                    </div>
+                                </div>
+                                <div class="actions">
+                                    <button class="btn-primary" type="submit"><i class="ti ti-device-floppy"></i>Guardar seguimiento</button>
+                                </div>
+                            </form>
+                        <?php elseif (can_support_request($user, $detail) && $abierta): ?>
+                            <?php $postAporte = $error !== '' && ($_POST['action'] ?? '') === 'actualizar_estado'; ?>
+                            <form method="post" enctype="multipart/form-data" class="panel-card request-update" id="registrar" data-request-support><?= csrf_field() ?>
+                                <input type="hidden" name="action" value="actualizar_estado">
+                                <input type="hidden" name="solicitud_id" value="<?= (int) $detail['id'] ?>">
+                                <input type="hidden" name="estado" value="<?= e($estadoActual) ?>">
+                                <div class="panel-card-head">
+                                    <div>
+                                        <div class="panel-card-title"><i class="ti ti-lifebuoy"></i>Aportar como apoyo</div>
+                                        <div class="panel-card-sub">El responsable<?= ($detail['responsable'] ?? '') !== '' ? ' (' . e($detail['responsable']) . ')' : '' ?> y el jefe del programa lo veran; el estado lo cambia el responsable.</div>
+                                    </div>
+                                </div>
+                                <div class="form-grid">
+                                    <div class="form-group form-full">
+                                        <label class="form-label" for="observacion_apoyo">Comentario</label>
+                                        <textarea class="form-control" id="observacion_apoyo" name="observacion" rows="3" maxlength="4000" placeholder="Ej.: ya consulte con el proveedor, la entrega seria el viernes."><?= $postAporte ? e((string) ($_POST['observacion'] ?? '')) : '' ?></textarea>
+                                    </div>
+                                    <div class="form-group form-full">
+                                        <label class="form-label" for="seguimiento_adjuntos">Documentos</label>
+                                        <?php render_dropzone('seguimiento_adjuntos', 'seguimiento_adjuntos'); ?>
+                                    </div>
+                                </div>
+                                <div class="actions">
+                                    <button class="btn-primary" type="submit"><i class="ti ti-send"></i>Enviar aporte</button>
+                                </div>
+                            </form>
+                        <?php elseif ($detail['estado'] === 'completado'): ?>
+                            <div class="readonly-note"><i class="ti ti-lock"></i>La solicitud esta completada y ya no admite cambios.</div>
+                        <?php endif; ?>
+
+                        <section class="panel-card" id="historial">
+                            <div class="panel-card-head">
+                                <div class="panel-card-title"><i class="ti ti-history"></i>Historial <span class="count-pill"><?= count($followUps) ?></span></div>
+                                <?php if (count(array_filter($conteoEventos)) > 1): ?>
+                                    <div class="history-filter" role="group" aria-label="Filtrar historial">
+                                        <button type="button" class="is-on" data-history-filter="">Todo</button>
+                                        <?php foreach (['seguimiento' => 'Estados', 'aporte' => 'Aportes', 'asignacion' => 'Equipo', 'tarea' => 'Tareas'] as $tipoFiltro => $etiquetaFiltro): ?>
+                                            <?php if (!empty($conteoEventos[$tipoFiltro])): ?>
+                                                <button type="button" data-history-filter="<?= e($tipoFiltro) ?>"><?= e($etiquetaFiltro) ?> <small><?= (int) $conteoEventos[$tipoFiltro] ?></small></button>
+                                            <?php endif; ?>
+                                        <?php endforeach; ?>
+                                    </div>
                                 <?php endif; ?>
                             </div>
-                        <?php endforeach; ?>
-                    </div>
-
-                    <?php if (!can_manage_request($user, $detail) && module_role($user) === 'director'): ?>
-                        <div class="readonly-note"><i class="ti ti-eye"></i>Solo lectura: como director puedes consultar esta solicitud, pero solo cambias el estado de las dirigidas a <?= e(DIRECTOR_PROGRAM_NAME) ?>.</div>
-                    <?php endif; ?>
-
-                    <?php if (can_manage_request($user, $detail) && $detail['estado'] !== 'completado'): ?>
-                        <?php
-                        // Si hubo error al guardar, se conserva lo que se habia escrito.
-                        $postSeguimiento = $error !== '' && ($_POST['action'] ?? '') === 'actualizar_estado';
-                        $estadoSugerido = $postSeguimiento ? (string) ($_POST['estado'] ?? $estadoActual) : ($estadoActual === 'recibido' ? 'proceso' : $estadoActual);
-                        ?>
-                        <form method="post" enctype="multipart/form-data" class="form-card request-update" style="margin-top:18px" data-request-update data-estado-actual="<?= e($estadoActual) ?>"><?= csrf_field() ?>
-                            <input type="hidden" name="action" value="actualizar_estado">
-                            <input type="hidden" name="solicitud_id" value="<?= (int) $detail['id'] ?>">
-                            <div class="section-sub" style="margin-top:0">Registrar seguimiento</div>
-                            <div class="status-choice" role="radiogroup" aria-label="Nuevo estado">
-                                <?php foreach (['recibido' => ['Recibido', 'ti-inbox'], 'proceso' => ['En proceso', 'ti-progress'], 'completado' => ['Completado', 'ti-circle-check'], 'rechazado' => ['Rechazado', 'ti-circle-x']] as $valor => [$etiqueta, $icono]): ?>
-                                    <label class="is-<?= $valor ?>">
-                                        <input type="radio" name="estado" value="<?= $valor ?>" <?= $estadoSugerido === $valor ? 'checked' : '' ?>>
-                                        <span><i class="ti <?= $icono ?>"></i><?= $etiqueta ?><?= $valor === $estadoActual ? ' <small>(actual)</small>' : '' ?></span>
-                                    </label>
+                            <div class="timeline">
+                                <?php foreach ($followUps as $followUp): ?>
+                                    <?php $tipoEvento = (string) ($followUp['tipo_evento'] ?? 'seguimiento'); ?>
+                                    <div class="timeline-item is-<?= e($tipoEvento === 'seguimiento' ? $followUp['estado'] : $tipoEvento) ?>" data-history-type="<?= e($tipoEvento) ?>">
+                                        <div class="timeline-title">
+                                            <?php if ($tipoEvento === 'asignacion'): ?>
+                                                <span class="badge badge-asignacion"><i class="ti ti-users-plus"></i>Equipo</span>
+                                            <?php elseif ($tipoEvento === 'aporte'): ?>
+                                                <span class="badge badge-aporte"><i class="ti ti-lifebuoy"></i>Aporte</span>
+                                            <?php elseif ($tipoEvento === 'tarea'): ?>
+                                                <span class="badge badge-tarea"><i class="ti ti-checklist"></i>Tarea</span>
+                                            <?php else: ?>
+                                                <?= badge_estado((string) $followUp['estado']) ?>
+                                            <?php endif; ?>
+                                            <?= e($followUp['nombre']) ?>
+                                            <span class="timeline-meta" title="<?= e(date('d/m/Y H:i', strtotime($followUp['creado_en']))) ?>"><?= e(date('d/m/Y H:i', strtotime($followUp['creado_en']))) ?></span>
+                                        </div>
+                                        <?php if ($followUp['observacion']): ?><div class="timeline-obs"><?= nl2br(e($followUp['observacion'])) ?></div><?php endif; ?>
+                                        <?php if (!empty($attachmentsByFollowUp[(int) $followUp['id']])): ?>
+                                            <div class="attachment-list"><?php foreach ($attachmentsByFollowUp[(int) $followUp['id']] as $attachment): ?><?= adjunto_link($attachment) ?><?php endforeach; ?></div>
+                                        <?php endif; ?>
+                                    </div>
                                 <?php endforeach; ?>
                             </div>
-                            <p class="form-hint" data-estado-hint></p>
-                            <div class="form-grid">
-                                <div class="form-group form-full">
-                                    <label class="form-label" for="observacion">Observacion <span data-obs-required class="hidden">(obligatoria)</span></label>
-                                    <textarea class="form-control" id="observacion" name="observacion" rows="3" maxlength="4000" placeholder="Comentario visible para el solicitante."><?= $postSeguimiento ? e((string) ($_POST['observacion'] ?? '')) : '' ?></textarea>
-                                </div>
-                                <div class="form-group form-full">
-                                    <label class="form-label" for="seguimiento_adjuntos">Documentos de respaldo</label>
-                                    <?php render_dropzone('seguimiento_adjuntos', 'seguimiento_adjuntos'); ?>
-                                    <?php if ($postSeguimiento): ?><small class="form-hint form-hint-error">Vuelve a seleccionar los archivos: no se conservan si hubo un error.</small><?php endif; ?>
-                                </div>
-                            </div>
-                            <div class="actions">
-                                <button class="btn-primary" type="submit"><i class="ti ti-device-floppy"></i>Guardar seguimiento</button>
-                            </div>
-                        </form>
-                    <?php elseif ($detail['estado'] === 'completado'): ?>
-                        <div class="readonly-note"><i class="ti ti-lock"></i>La solicitud esta completada y ya no admite cambios.</div>
-                    <?php endif; ?>
-                </section>
+                        </section>
+                    </div>
+
+                    <!-- ===== Columna lateral ===== -->
+                    <aside class="request-col-side">
+                        <section class="panel-card side-card">
+                            <div class="panel-card-title"><i class="ti ti-info-circle"></i>Resumen</div>
+                            <dl class="side-facts">
+                                <div><dt>Solicitante</dt><dd><?= e($detail['solicitante']) ?></dd></div>
+                                <div><dt>De → para</dt><dd><?= e($detail['programa_origen']) ?> <i class="ti ti-arrow-right"></i> <?= e($detail['programa_destino'] ?: 'No aplica') ?></dd></div>
+                                <div><dt>Creada</dt><dd><?= e(date('d/m/Y H:i', strtotime((string) $detail['creado_en']))) ?></dd></div>
+                                <div><dt>Fecha de entrega</dt><dd><?= $detail['fecha_requerida'] ? e(date('d/m/Y', strtotime((string) $detail['fecha_requerida']))) : 'Sin fecha' ?></dd></div>
+                                <?php if (SOLICITUD_ASIGNACIONES): ?>
+                                    <div><dt>Responsable</dt><dd><?= ($detail['responsable'] ?? '') !== '' ? e($detail['responsable']) : '<span class="is-unassigned">Sin responsable</span>' ?></dd></div>
+                                <?php endif; ?>
+                                <?php if ($detail['tipo'] === 'compra' || $detail['proveedor_sugerido'] || $detail['monto_estimado'] !== null): ?>
+                                    <div><dt>Proveedor sugerido</dt><dd><?= e($detail['proveedor_sugerido'] ?: 'Sin proveedor sugerido') ?></dd></div>
+                                    <div><dt>Monto estimado</dt><dd><?= $detail['monto_estimado'] !== null ? '<strong>Q ' . e(number_format((float) $detail['monto_estimado'], 2)) . '</strong>' : 'Sin monto' ?></dd></div>
+                                <?php endif; ?>
+                            </dl>
+                        </section>
+
+                        <?php if (SOLICITUD_ASIGNACIONES && ($team || $puedeDelegar)): ?>
+                            <section class="panel-card side-card" id="equipo">
+                                <div class="panel-card-title"><i class="ti ti-users-group"></i>Equipo de seguimiento <?php if ($team): ?><span class="count-pill"><?= count($team) ?></span><?php endif; ?></div>
+                                <?php if (!$team): ?>
+                                    <p class="team-empty"><i class="ti ti-user-question"></i>Aun no se delega. Asigna a alguien de <?= e($detail['programa_destino']) ?> como responsable y suma apoyo si hace falta.</p>
+                                <?php else: ?>
+                                    <ul class="team-list">
+                                        <?php foreach ($team as $miembro): ?>
+                                            <?php $esYo = (int) $miembro['usuario_id'] === (int) $user['id']; ?>
+                                            <li class="team-member is-<?= e($miembro['rol']) ?>">
+                                                <span class="team-avatar"><?= e($iniciales((string) $miembro['nombre'])) ?></span>
+                                                <div class="team-info">
+                                                    <strong><?= e($miembro['nombre']) ?><?= $esYo ? ' <small>(tu)</small>' : '' ?></strong>
+                                                    <span class="assign-chip is-<?= e($miembro['rol']) ?>"><i class="ti ti-<?= $miembro['rol'] === 'responsable' ? 'flag' : 'lifebuoy' ?>"></i><?= e(ASIGNACION_ROLES[$miembro['rol']] ?? $miembro['rol']) ?></span>
+                                                    <?php if ($miembro['nota']): ?><div class="team-note"><i class="ti ti-message-2"></i><?= nl2br(e($miembro['nota'])) ?></div><?php endif; ?>
+                                                    <small class="team-meta">Por <?= e($miembro['asignado_por_nombre'] ?: '—') ?> · <?= e(date('d/m/Y', strtotime((string) $miembro['asignado_en']))) ?></small>
+                                                </div>
+                                                <?php if ($puedeDelegar && $abierta): ?>
+                                                    <form method="post" class="team-remove" onsubmit="return confirm('¿Quitar a <?= e(addslashes((string) $miembro['nombre'])) ?> del seguimiento?');"><?= csrf_field() ?>
+                                                        <input type="hidden" name="action" value="quitar_asignacion">
+                                                        <input type="hidden" name="solicitud_id" value="<?= (int) $detail['id'] ?>">
+                                                        <input type="hidden" name="usuario_id" value="<?= (int) $miembro['usuario_id'] ?>">
+                                                        <button type="submit" class="btn-icon" title="Quitar del seguimiento" aria-label="Quitar a <?= e($miembro['nombre']) ?>"><i class="ti ti-user-minus"></i></button>
+                                                    </form>
+                                                <?php endif; ?>
+                                            </li>
+                                        <?php endforeach; ?>
+                                    </ul>
+                                <?php endif; ?>
+
+                                <?php if ($puedeDelegar && $abierta): ?>
+                                    <?php if (!$staffOptions): ?>
+                                        <p class="form-hint">No hay personal de <?= e($detail['programa_destino']) ?> en el modulo.
+                                            <?php if (can_manage_own_team($user) && (int) $user['programa_id'] === (int) $detail['programa_destino_id']): ?>
+                                                Agregalo en <a href="index.php?view=equipo">Mi equipo</a>.
+                                            <?php elseif (can_manage_users($user)): ?>
+                                                Asignales el programa en <a href="index.php?view=usuarios">Usuarios</a>.
+                                            <?php endif; ?>
+                                        </p>
+                                    <?php else: ?>
+                                        <?php
+                                        $rolesEquipo = array_column($team, 'rol', 'usuario_id');
+                                        $tieneResponsable = in_array('responsable', $rolesEquipo, true);
+                                        ?>
+                                        <details class="side-form" <?= $team ? '' : 'open' ?>>
+                                            <summary><i class="ti ti-user-plus"></i>Asignar persona de <?= e($detail['programa_destino']) ?><i class="ti ti-chevron-down side-form-chev"></i></summary>
+                                            <form method="post" class="team-assign" data-team-assign><?= csrf_field() ?>
+                                                <input type="hidden" name="action" value="asignar_personal">
+                                                <input type="hidden" name="solicitud_id" value="<?= (int) $detail['id'] ?>">
+                                                <div class="form-group">
+                                                    <label class="form-label" for="asignar_usuario">Persona <small>(solo personal de <?= e($detail['programa_destino']) ?>)</small></label>
+                                                    <select class="form-control" id="asignar_usuario" name="usuario_id" required>
+                                                        <option value="">Selecciona...</option>
+                                                        <?php foreach ($staffOptions as $persona): ?>
+                                                            <?php $rolActual = $rolesEquipo[(int) $persona['id']] ?? null; ?>
+                                                            <option value="<?= (int) $persona['id'] ?>" data-rol="<?= e((string) $rolActual) ?>"><?= e($persona['nombre']) ?><?= (int) $persona['id'] === (int) $user['id'] ? ' (yo)' : '' ?><?= $rolActual ? ' · ya es ' . e(mb_strtolower(ASIGNACION_ROLES[$rolActual])) : ' · ' . e(staff_load_label($persona)) ?></option>
+                                                        <?php endforeach; ?>
+                                                    </select>
+                                                </div>
+                                                <div class="form-group">
+                                                    <span class="form-label">Rol</span>
+                                                    <div class="team-role-choice" role="radiogroup" aria-label="Rol en la solicitud">
+                                                        <label><input type="radio" name="rol" value="responsable" <?= $tieneResponsable ? '' : 'checked' ?>><span><i class="ti ti-flag"></i>Responsable</span></label>
+                                                        <label><input type="radio" name="rol" value="apoyo" <?= $tieneResponsable ? 'checked' : '' ?>><span><i class="ti ti-lifebuoy"></i>Apoyo</span></label>
+                                                    </div>
+                                                </div>
+                                                <div class="form-group">
+                                                    <label class="form-label" for="asignar_nota">Indicacion (opcional)</label>
+                                                    <input class="form-control" id="asignar_nota" name="nota" maxlength="500" placeholder="Ej.: cotizar con 3 proveedores.">
+                                                </div>
+                                                <p class="form-hint" data-team-hint>El responsable registra el avance, cambia el estado y reprograma la fecha. El apoyo aporta comentarios y documentos.<?= $tieneResponsable ? ' Si eliges otro responsable, el actual pasa a apoyo.' : '' ?></p>
+                                                <button class="btn-primary" type="submit"><i class="ti ti-user-plus"></i>Asignar</button>
+                                            </form>
+                                        </details>
+                                    <?php endif; ?>
+                                <?php endif; ?>
+                            </section>
+                        <?php endif; ?>
+
+                        <?php if (SOLICITUD_TAREAS && ($tasks || ($puedeGestionar && $abierta))): ?>
+                            <section class="panel-card side-card" id="tareas">
+                                <div class="panel-card-title"><i class="ti ti-checklist"></i>Tareas <?php if ($tasks): ?><span class="count-pill"><?= $tareasHechas ?>/<?= count($tasks) ?></span><?php endif; ?></div>
+                                <?php if ($tasks): ?>
+                                    <div class="task-progress" role="progressbar" aria-valuemin="0" aria-valuemax="<?= count($tasks) ?>" aria-valuenow="<?= $tareasHechas ?>" aria-label="Tareas completadas">
+                                        <span style="width: <?= (int) round(100 * $tareasHechas / count($tasks)) ?>%"></span>
+                                    </div>
+                                    <ul class="task-list">
+                                        <?php foreach ($tasks as $task): ?>
+                                            <?php
+                                            $hecha = $task['completada_en'] !== null;
+                                            $diasTarea = !$hecha && $task['fecha_limite'] ? dias_hasta((string) $task['fecha_limite']) : null;
+                                            $puedeMarcar = $abierta && can_check_task($user, $detail, $task);
+                                            $esMia = (int) ($task['usuario_id'] ?? 0) === (int) $user['id'];
+                                            ?>
+                                            <li class="task-item<?= $hecha ? ' is-done' : '' ?><?= $esMia && !$hecha ? ' is-mine' : '' ?>">
+                                                <?php if ($puedeMarcar): ?>
+                                                    <form method="post" class="task-check-form"><?= csrf_field() ?>
+                                                        <input type="hidden" name="action" value="marcar_tarea">
+                                                        <input type="hidden" name="solicitud_id" value="<?= (int) $detail['id'] ?>">
+                                                        <input type="hidden" name="tarea_id" value="<?= (int) $task['id'] ?>">
+                                                        <button type="submit" class="task-check" title="<?= $hecha ? 'Reabrir tarea' : 'Marcar como hecha' ?>" aria-label="<?= $hecha ? 'Reabrir' : 'Completar' ?>: <?= e($task['titulo']) ?>"><i class="ti ti-<?= $hecha ? 'square-check-filled' : 'square' ?>"></i></button>
+                                                    </form>
+                                                <?php else: ?>
+                                                    <span class="task-check is-static"><i class="ti ti-<?= $hecha ? 'square-check-filled' : 'square' ?>"></i></span>
+                                                <?php endif; ?>
+                                                <div class="task-body">
+                                                    <span class="task-title"><?= e($task['titulo']) ?></span>
+                                                    <small class="task-meta">
+                                                        <?php if ($task['asignado']): ?><span><i class="ti ti-user"></i><?= e($task['asignado']) ?><?= $esMia ? ' (tu)' : '' ?></span><?php endif; ?>
+                                                        <?php if ($hecha): ?>
+                                                            <span><i class="ti ti-check"></i><?= e(date('d/m/Y', strtotime((string) $task['completada_en']))) ?><?= $task['completada_por_nombre'] ? ' · ' . e($task['completada_por_nombre']) : '' ?></span>
+                                                        <?php elseif ($task['fecha_limite']): ?>
+                                                            <span class="<?= $diasTarea !== null && $diasTarea < 0 ? 'is-late' : ($diasTarea !== null && $diasTarea <= 2 ? 'is-soon' : '') ?>"><i class="ti ti-calendar-due"></i><?= e(date('d/m/Y', strtotime((string) $task['fecha_limite']))) ?><?= $diasTarea !== null && $diasTarea < 0 ? ' · vencida' : '' ?></span>
+                                                        <?php endif; ?>
+                                                    </small>
+                                                </div>
+                                                <?php if ($puedeGestionar && $abierta): ?>
+                                                    <form method="post" onsubmit="return confirm('¿Eliminar la tarea?');"><?= csrf_field() ?>
+                                                        <input type="hidden" name="action" value="eliminar_tarea">
+                                                        <input type="hidden" name="solicitud_id" value="<?= (int) $detail['id'] ?>">
+                                                        <input type="hidden" name="tarea_id" value="<?= (int) $task['id'] ?>">
+                                                        <button type="submit" class="btn-icon is-ghost" title="Eliminar tarea" aria-label="Eliminar: <?= e($task['titulo']) ?>"><i class="ti ti-trash"></i></button>
+                                                    </form>
+                                                <?php endif; ?>
+                                            </li>
+                                        <?php endforeach; ?>
+                                    </ul>
+                                <?php else: ?>
+                                    <p class="team-empty"><i class="ti ti-list-check"></i>Divide el trabajo en pasos y asigna cada uno a alguien del programa.</p>
+                                <?php endif; ?>
+
+                                <?php if ($puedeGestionar && $abierta): ?>
+                                    <details class="side-form" <?= $tasks ? '' : 'open' ?>>
+                                        <summary><i class="ti ti-plus"></i>Nueva tarea<i class="ti ti-chevron-down side-form-chev"></i></summary>
+                                        <form method="post" class="task-form"><?= csrf_field() ?>
+                                            <input type="hidden" name="action" value="crear_tarea">
+                                            <input type="hidden" name="solicitud_id" value="<?= (int) $detail['id'] ?>">
+                                            <div class="form-group">
+                                                <label class="form-label" for="tarea_titulo">Tarea</label>
+                                                <input class="form-control" id="tarea_titulo" name="titulo" maxlength="255" required placeholder="Ej.: solicitar 3 cotizaciones">
+                                            </div>
+                                            <div class="form-group">
+                                                <label class="form-label" for="tarea_usuario">Asignar a <small>(solo personal de <?= e($detail['programa_destino'] ?: 'el programa') ?>)</small></label>
+                                                <select class="form-control" id="tarea_usuario" name="usuario_id">
+                                                    <option value="">Sin asignar</option>
+                                                    <?php foreach ($taskAssignees as $persona): ?>
+                                                        <option value="<?= (int) $persona['id'] ?>"><?= e($persona['nombre']) ?><?= (int) $persona['id'] === (int) $user['id'] ? ' (yo)' : '' ?> · <?= e(staff_load_label($persona)) ?></option>
+                                                    <?php endforeach; ?>
+                                                </select>
+                                                <?php if ($puedeDelegar): ?><small class="form-hint">Si no esta en el equipo, se suma como apoyo para que vea la solicitud.</small><?php endif; ?>
+                                            </div>
+                                            <div class="form-group">
+                                                <label class="form-label" for="tarea_fecha">Fecha limite (opcional)</label>
+                                                <input class="form-control" type="date" id="tarea_fecha" name="fecha_limite" min="<?= e(date('Y-m-d')) ?>">
+                                            </div>
+                                            <button class="btn-primary" type="submit"><i class="ti ti-plus"></i>Agregar tarea</button>
+                                        </form>
+                                    </details>
+                                <?php endif; ?>
+                            </section>
+                        <?php endif; ?>
+                    </aside>
+                </div>
             <?php endif; ?>
         <?php endif; ?>
     </main>

@@ -837,6 +837,8 @@ document.addEventListener('DOMContentLoaded', () => {
   const hint = form.querySelector('[data-estado-hint]');
   const requiredMark = form.querySelector('[data-obs-required]');
   const files = form.querySelector('[name="seguimiento_adjuntos[]"]');
+  const dueDate = form.querySelector('[name="fecha_entrega"]');
+  const dateChanged = () => !!dueDate && dueDate.value !== '' && dueDate.value !== dueDate.dataset.fechaActual;
   const hints = {
     recibido: 'La solicitud vuelve a quedar como recibida.',
     proceso: 'Indica en que se esta trabajando; el solicitante lo vera en su historial.',
@@ -846,18 +848,20 @@ document.addEventListener('DOMContentLoaded', () => {
   const selected = () => (form.querySelector('[name="estado"]:checked') || {}).value;
   const refresh = () => {
     const status = selected();
-    const text = status === current ? 'Sin cambio de estado: se registrara solo la observacion o los documentos.' : (hints[status] || '');
-    hint.textContent = text;
-    observation.required = status === 'rechazado';
-    requiredMark.classList.toggle('hidden', status !== 'rechazado');
+    let text = status === current ? 'Sin cambio de estado: se registrara solo la observacion o los documentos.' : (hints[status] || '');
+    if (dateChanged()) text += ' Cambias la fecha de entrega: explica el motivo en la observacion.';
+    hint.textContent = text.trim();
+    const needsReason = status === 'rechazado' || dateChanged();
+    observation.required = needsReason;
+    requiredMark.classList.toggle('hidden', !needsReason);
   };
   // El tamano y tipo de los adjuntos los valida la zona de archivos (initDropzones).
   form.addEventListener('change', (event) => {
-    if (event.target.name === 'estado') refresh();
+    if (event.target.name === 'estado' || event.target.name === 'fecha_entrega') refresh();
   });
   form.addEventListener('submit', (event) => {
     const status = selected();
-    if (status === current && !observation.value.trim() && !files.files.length) {
+    if (status === current && !dateChanged() && !observation.value.trim() && !files.files.length) {
       event.preventDefault();
       observation.setCustomValidity('Escribe una observacion, adjunta un documento o cambia el estado.');
       observation.reportValidity();
@@ -875,13 +879,43 @@ document.addEventListener('DOMContentLoaded', () => {
   refresh();
 });
 
+// Equipo de seguimiento: al elegir a alguien ya asignado se marca su rol actual
+// (para cambiarlo de apoyo a responsable o al reves).
+document.addEventListener('DOMContentLoaded', () => {
+  const form = document.querySelector('[data-team-assign]');
+  if (!form) return;
+  const select = form.querySelector('[name="usuario_id"]');
+  select.addEventListener('change', () => {
+    const rol = (select.selectedOptions[0] || {}).dataset?.rol;
+    if (!rol) return;
+    const other = form.querySelector('[name="rol"][value="' + (rol === 'responsable' ? 'apoyo' : 'responsable') + '"]');
+    if (other) other.checked = true;
+  });
+});
+
+// Aporte del personal de apoyo: pide un comentario o un documento antes de enviar.
+document.addEventListener('DOMContentLoaded', () => {
+  const form = document.querySelector('[data-request-support]');
+  if (!form) return;
+  const observation = form.querySelector('[name="observacion"]');
+  const files = form.querySelector('[name="seguimiento_adjuntos[]"]');
+  form.addEventListener('submit', (event) => {
+    if (!observation.value.trim() && !(files && files.files.length)) {
+      event.preventDefault();
+      observation.setCustomValidity('Escribe un comentario o adjunta un documento.');
+      observation.reportValidity();
+    }
+  });
+  observation.addEventListener('input', () => observation.setCustomValidity(''));
+});
+
 // "Volver" desde el detalle: si se llego desde una lista, regresar con sus filtros.
 document.addEventListener('DOMContentLoaded', () => {
   const back = document.querySelector('[data-back-to-list]');
   if (!back || !document.referrer) return;
   try {
     const from = new URL(document.referrer);
-    if (from.origin === location.origin && from.pathname === location.pathname && ['mis', 'recibidas'].includes(from.searchParams.get('view'))) {
+    if (from.origin === location.origin && from.pathname === location.pathname && ['mis', 'recibidas', 'asignadas'].includes(from.searchParams.get('view'))) {
       back.href = from.href;
     }
   } catch (error) { /* referrer invalido: se deja el enlace por defecto */ }
@@ -1038,3 +1072,90 @@ function initDropzones() {
   });
 }
 document.addEventListener('DOMContentLoaded', initDropzones);
+
+// Detalle: copiar el enlace de la solicitud (sin el mensaje de la URL).
+document.addEventListener('DOMContentLoaded', () => {
+  const button = document.querySelector('[data-copy-link]');
+  if (!button) return;
+  button.addEventListener('click', async () => {
+    const url = new URL(location.href);
+    url.searchParams.delete('message');
+    url.hash = '';
+    const label = button.querySelector('span');
+    const original = label ? label.textContent : '';
+    try {
+      await navigator.clipboard.writeText(url.toString());
+      if (label) label.textContent = 'Enlace copiado';
+    } catch (e) {
+      window.prompt('Copia el enlace:', url.toString());
+    }
+    setTimeout(() => { if (label) label.textContent = original; }, 2000);
+  });
+});
+
+// Detalle: filtrar el historial por tipo de evento (estados, aportes, equipo, tareas).
+document.addEventListener('DOMContentLoaded', () => {
+  const group = document.querySelector('.history-filter');
+  if (!group) return;
+  const items = document.querySelectorAll('#historial [data-history-type]');
+  group.addEventListener('click', (event) => {
+    const button = event.target.closest('[data-history-filter]');
+    if (!button) return;
+    const type = button.dataset.historyFilter;
+    group.querySelectorAll('button').forEach((b) => b.classList.toggle('is-on', b === button));
+    items.forEach((item) => { item.hidden = type !== '' && item.dataset.historyType !== type; });
+  });
+});
+
+// Detalle: al elegir "Completado" con tareas pendientes, se muestra un aviso.
+document.addEventListener('DOMContentLoaded', () => {
+  const warn = document.querySelector('[data-tareas-pendientes]');
+  const form = document.querySelector('[data-request-update]');
+  if (!warn || !form) return;
+  const refresh = () => {
+    const checked = form.querySelector('[name="estado"]:checked');
+    warn.hidden = !checked || checked.value !== 'completado';
+  };
+  form.addEventListener('change', refresh);
+  refresh();
+});
+
+// Listas filtrables: un input [data-filter-list="#lista"] filtra los hijos con
+// data-filter-text; un select [data-filter-program="#lista"] filtra por data-program.
+document.addEventListener('DOMContentLoaded', () => {
+  const targets = new Set();
+  document.querySelectorAll('[data-filter-list], [data-filter-program]').forEach((control) => {
+    targets.add(control.dataset.filterList || control.dataset.filterProgram);
+  });
+  targets.forEach((selector) => {
+    const list = document.querySelector(selector);
+    if (!list) return;
+    const text = document.querySelector(`[data-filter-list="${selector}"]`);
+    const program = document.querySelector(`[data-filter-program="${selector}"]`);
+    const apply = () => {
+      const q = text ? text.value.trim().toLowerCase() : '';
+      const p = program ? program.value : '';
+      list.querySelectorAll('[data-filter-text]').forEach((row) => {
+        const okText = q === '' || row.dataset.filterText.includes(q);
+        const okProgram = p === '' || row.dataset.program === p;
+        row.hidden = !(okText && okProgram);
+      });
+    };
+    if (text) text.addEventListener('input', apply);
+    if (program) program.addEventListener('change', apply);
+  });
+});
+
+// Usuarios: clic en un programa del resumen = filtrar la tabla por ese programa (otro clic lo quita).
+document.addEventListener('DOMContentLoaded', () => {
+  const select = document.querySelector('[data-filter-program]');
+  const chips = document.querySelectorAll('[data-program-pick]');
+  if (!select || !chips.length) return;
+  const mark = () => chips.forEach((c) => c.classList.toggle('is-active', select.value !== '' && c.dataset.programPick === select.value));
+  chips.forEach((chip) => chip.addEventListener('click', () => {
+    select.value = select.value === chip.dataset.programPick ? '' : chip.dataset.programPick;
+    select.dispatchEvent(new Event('change'));
+    select.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+  }));
+  select.addEventListener('change', mark);
+});
