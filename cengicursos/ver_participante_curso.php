@@ -444,6 +444,7 @@ $evalMetaVigente = $evalMeta['enlaces'] && $evalMeta['inscritos'] > 0 && !empty(
                 'contenido_eliminado' => 'El material se eliminó correctamente.',
                 'diploma_eliminado' => 'El diploma se eliminó correctamente.',
                 'actualizado' => 'Los datos del participante se actualizaron correctamente.',
+                'participante_agregado' => 'El participante se inscribió en el curso. Puedes seguir agregando participantes.',
                 'carga' => 'La carga masiva de participantes finalizó correctamente.',
                 'correo_enviado' => 'Se envió el correo al participante con los documentos adjuntos.',
                 'desactivado' => 'El participante fue eliminado de los registros activos correctamente.',
@@ -468,6 +469,9 @@ $evalMetaVigente = $evalMeta['enlaces'] && $evalMeta['inscritos'] > 0 && !empty(
                 'permiso_correo' => 'No tienes permiso para enviar documentos por correo.',
                 'carga' => 'No fue posible procesar el archivo de participantes. Revisa el formato e inténtalo de nuevo.',
                 'calificacion' => 'No fue posible procesar el archivo de calificaciones. Revisa el formato e inténtalo de nuevo.',
+                'asignacion' => 'No fue posible inscribir al participante en el curso. Inténtalo nuevamente.',
+                'participante_datos' => 'Completa nombre, ingenio, área y puesto del participante.',
+                'participante_correo' => 'El correo electrónico del participante no es válido.',
             ];
             if ($error === 'recordatorio_eval') {
                 $cengiErroresSeguimiento['recordatorio_eval'] = $evalMetaError !== '' ? $evalMetaError : 'No fue posible enviar el recordatorio.';
@@ -1309,6 +1313,7 @@ $evalMetaVigente = $evalMeta['enlaces'] && $evalMeta['inscritos'] > 0 && !empty(
             <div id="cengi-bloque-nuevo" style="display:none;">
                 <form id="cengi-form-nuevo" method="POST" action="guardar_participante_curso.php" autocomplete="off">
                     <input type="hidden" name="curso" value="<?php echo (int) $idcurso; ?>">
+                    <input type="hidden" name="volver" value="seguimiento">
                     <div class="cengi-participant-modal-grid">
                         <div class="form-group">
                             <label for="cengi-nuevo-cui" class="control-label">Documento (DPI, pasaporte u otro) <small>opcional</small></label>

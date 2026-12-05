@@ -17,6 +17,11 @@ $correo = trim((string) ($_POST['correo'] ?? ''));
 $gradoAcademico = trim((string) ($_POST['grado_academico'] ?? ''));
 $telefono = trim((string) ($_POST['telefono'] ?? ''));
 $usuarioID = cengi_usuario_actual_id();
+// Desde el modal de "Seguimiento por curso" se vuelve a esa misma pantalla
+// para poder seguir inscribiendo; desde agregar_participantes1.php se
+// mantiene el flujo hacia Inscripciones y pagos.
+$volverSeguimiento = ($_POST['volver'] ?? '') === 'seguimiento';
+$urlSeguimiento = "ver_participante_curso.php?id=" . $cursoID;
 
 if (!cengi_ve_todo_por_rol_o_ingenio()) {
     $ingenioID = cengi_ingenio_id_actual();
@@ -29,12 +34,16 @@ if (
     $area === '' ||
     $puesto === ''
 ) {
-    header("Location: agregar_participantes1.php?curso_id=" . $cursoID);
+    header("Location: " . ($volverSeguimiento
+        ? $urlSeguimiento . "&error=participante_datos#participantes"
+        : "agregar_participantes1.php?curso_id=" . $cursoID));
     exit;
 }
 
 if ($correo !== '' && !filter_var($correo, FILTER_VALIDATE_EMAIL)) {
-    header("Location: agregar_participantes1.php?curso_id=" . $cursoID . "&error=correo");
+    header("Location: " . ($volverSeguimiento
+        ? $urlSeguimiento . "&error=participante_correo#participantes"
+        : "agregar_participantes1.php?curso_id=" . $cursoID . "&error=correo"));
     exit;
 }
 
@@ -153,6 +162,15 @@ try {
     if ($db->inTransaction()) {
         $db->rollBack();
     }
+    if ($volverSeguimiento) {
+        header("Location: " . $urlSeguimiento . "&error=asignacion#participantes");
+        exit;
+    }
+}
+
+if ($volverSeguimiento) {
+    header("Location: " . $urlSeguimiento . "&mensaje=participante_agregado#participantes");
+    exit;
 }
 
 header("Location: inscripciones.php?curso=" . $cursoID);

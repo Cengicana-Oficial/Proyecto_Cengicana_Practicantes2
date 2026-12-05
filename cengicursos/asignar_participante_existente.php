@@ -86,5 +86,5 @@ try {
     exit;
 }
 
-header("Location: inscripciones.php?curso=" . $cursoID);
+header("Location: ver_participante_curso.php?id=" . $cursoID . "&mensaje=participante_agregado#participantes");
 exit;
