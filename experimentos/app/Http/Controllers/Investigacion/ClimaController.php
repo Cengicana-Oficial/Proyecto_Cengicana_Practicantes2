@@ -603,134 +603,80 @@ class ClimaController extends Controller
     }
 
     /**
-     * Analisis comparativo entre años, estratos y estaciones (tableros de
-     * clima de Cengicaña). Por estacion-año-periodo se suma (lluvia, ETo,
-     * grados dia) o se promedia (resto); despues se promedian las estaciones.
-     * Semana = bloques de 7 dias desde el 1 de enero (la 53 se une a la 52).
+     * Datos del analisis comparativo (años, estratos y zonas) por estacion:
+     * por estacion-año-periodo se suma (lluvia, ETo, grados dia) o se promedia
+     * (resto). El navegador agrupa despues por estrato, zona o el conjunto, sin
+     * volver a consultar al cambiar los filtros. Semana = bloques de 7 dias
+     * desde el 1 de enero (la 53 se une a la 52).
+     *
+     * Respuesta: anios[año][estacion] = { p: [valor por periodo], a: valor anual, d: dias con dato }.
      */
-    public function analisis(Request $request, IccClima $icc)
+    public function analisis(Request $request)
     {
         $data = $request->validate([
-            'estaciones' => 'required|array|min:1|max:150',
-            'estaciones.*' => 'integer',
             'anios' => 'required|array|min:1|max:8',
             'anios.*' => 'integer|min:1990|max:'.(int) date('Y'),
             'variable' => ['required', Rule::in(self::VARIABLES_ANALISIS)],
             'agrupar' => 'required|in:semana,mes',
             'tbase' => 'nullable|numeric|between:0,40',
         ], [
-            'anios.max' => 'Compare como maximo 8 años a la vez.',
+            'anios.max' => 'Consulte como maximo 8 años por vez.',
         ]);
         $variable = $data['variable'];
         $tbase = (float) ($data['tbase'] ?? 18);
         $sumable = in_array($variable, self::SUMABLES, true);
         $anios = collect($data['anios'])->map(fn ($a) => (int) $a)->unique()->sort()->values();
-        $estaciones = EstacionMeteo::whereIn('id', $data['estaciones'])->get(['id', 'codigo', 'nombre', 'estrato', 'zona', 'codigo_api'])->keyBy('id');
-
-        // Solo lectura: la base se actualiza en la pestaña "Base de datos".
-        $sync = ['consultada' => false];
-        $hoy = Carbon::today();
-
-        $filas = DB::table('clima_diario')
-            ->whereIn('estacion_id', $estaciones->keys())
-            ->whereBetween('fecha', [$anios->first().'-01-01', $anios->last().'-12-31'])
-            ->get(['estacion_id', 'fecha', 'lluvia', 'eto', 'radiacion', 'tmed', 'tmax', 'tmin', 'hr', 'hr_min', 'hr_max', 'viento']);
-
-        $anioSet = $anios->flip();
-        $acc = [];   // [est][anio][periodo] => [suma, n]
-        $anual = []; // [est][anio] => [suma, n]
-        $diasAnio = [];
         $porMes = $data['agrupar'] === 'mes';
-        foreach ($filas as $f) {
-            // Sin Carbon por fila: puede haber cientos de miles de registros.
-            $a = (int) substr($f->fecha, 0, 4);
-            if (! isset($anioSet[$a])) {
-                continue;
+        $nPer = $porMes ? 12 : 52;
+        $anioSet = $anios->flip();
+
+        $acc = [];   // [anio][est][periodo] => [suma, n]
+        $anual = []; // [anio][est] => [suma, n]
+        // Por años: cada consulta queda acotada aunque se pidan varios.
+        foreach ($anios as $anioQ) {
+            $filas = DB::table('clima_diario')
+                ->whereBetween('fecha', [$anioQ.'-01-01', $anioQ.'-12-31'])
+                ->get(['estacion_id', 'fecha', 'lluvia', 'eto', 'radiacion', 'tmed', 'tmax', 'tmin', 'hr', 'hr_min', 'hr_max', 'viento']);
+            foreach ($filas as $f) {
+                // Sin Carbon por fila: puede haber cientos de miles de registros.
+                $a = (int) substr($f->fecha, 0, 4);
+                if (! isset($anioSet[$a])) {
+                    continue;
+                }
+                $v = $this->valorDerivado($variable, $f, $tbase);
+                if ($v === null) {
+                    continue;
+                }
+                $m = (int) substr($f->fecha, 5, 2);
+                $p = $porMes ? $m : min(52, intdiv((int) date('z', mktime(12, 0, 0, $m, (int) substr($f->fecha, 8, 2), $a)), 7) + 1);
+                $e = $f->estacion_id;
+                $acc[$a][$e][$p][0] = ($acc[$a][$e][$p][0] ?? 0) + $v;
+                $acc[$a][$e][$p][1] = ($acc[$a][$e][$p][1] ?? 0) + 1;
+                $anual[$a][$e][0] = ($anual[$a][$e][0] ?? 0) + $v;
+                $anual[$a][$e][1] = ($anual[$a][$e][1] ?? 0) + 1;
             }
-            $v = $this->valorDerivado($variable, $f, $tbase);
-            if ($v === null) {
-                continue;
-            }
-            $m = (int) substr($f->fecha, 5, 2);
-            $p = $porMes ? $m : min(52, intdiv((int) date('z', mktime(12, 0, 0, $m, (int) substr($f->fecha, 8, 2), $a)), 7) + 1);
-            $e = $f->estacion_id;
-            $acc[$e][$a][$p][0] = ($acc[$e][$a][$p][0] ?? 0) + $v;
-            $acc[$e][$a][$p][1] = ($acc[$e][$a][$p][1] ?? 0) + 1;
-            $anual[$e][$a][0] = ($anual[$e][$a][0] ?? 0) + $v;
-            $anual[$e][$a][1] = ($anual[$e][$a][1] ?? 0) + 1;
-            $diasAnio[$a] = ($diasAnio[$a] ?? 0) + 1;
+            unset($filas);
         }
 
         $valor = fn ($par) => $sumable ? $par[0] : $par[0] / $par[1];
-        $prom = fn ($xs) => $xs ? array_sum($xs) / count($xs) : null;
-        $r = fn ($x) => $x === null ? null : round($x, 3);
-        $periodos = $data['agrupar'] === 'mes' ? range(1, 12) : range(1, 52);
-
-        // Promedio de estaciones por año y periodo, y por estrato (todas las estaciones-años del estrato).
-        $porAnio = [];
-        $porEstrato = [];
+        $out = [];
         foreach ($anios as $a) {
-            foreach ($periodos as $p) {
-                $vals = [];
-                foreach ($acc as $est => $porA) {
-                    if (isset($porA[$a][$p])) {
-                        $x = $valor($porA[$a][$p]);
-                        $vals[] = $x;
-                        $estrato = $estaciones[$est]->estrato ?: 'SIN ESTRATO';
-                        $porEstrato[$estrato][$p][] = $x;
-                    }
+            $out[$a] = (object) [];
+            foreach ($anual[$a] ?? [] as $e => $par) {
+                $p = [];
+                for ($i = 1; $i <= $nPer; $i++) {
+                    $p[] = isset($acc[$a][$e][$i]) ? round($valor($acc[$a][$e][$i]), 2) : null;
                 }
-                $porAnio[$a][] = $r($prom($vals));
+                $out[$a]->{$e} = ['p' => $p, 'a' => round($valor($par), 2), 'd' => $par[1]];
             }
         }
-        $promedio = [];
-        foreach ($periodos as $i => $p) {
-            $promedio[] = $r($prom(array_values(array_filter(array_map(fn ($serie) => $serie[$i], $porAnio), fn ($x) => $x !== null))));
-        }
-        $estratos = collect(array_merge(self::ESTRATOS, ['SIN ESTRATO']))->filter(fn ($e) => isset($porEstrato[$e]))
-            ->mapWithKeys(fn ($e) => [$e => array_map(fn ($p) => $r($prom($porEstrato[$e][$p] ?? [])), $periodos)]);
-
-        // Total (o promedio diario) por estacion y año; resumen por año y por estrato.
-        $estAnual = [];
-        $estratoAnio = [];
-        foreach ($anual as $est => $porA) {
-            $e = $estaciones[$est];
-            $vals = [];
-            foreach ($porA as $a => $par) {
-                $x = $valor($par);
-                $vals[$a] = $r($x);
-                $estratoAnio[$e->estrato ?: 'SIN ESTRATO'][$a][] = $x;
-            }
-            $estAnual[] = [
-                'id' => $e->id, 'codigo' => $e->codigo, 'nombre' => $e->nombre, 'estrato' => $e->estrato, 'zona' => $e->zona,
-                'anios' => $vals, 'promedio' => $r($prom(array_values($vals))),
-            ];
-        }
-        // Cobertura: dias con dato / (estaciones con datos ese año x dias del año transcurridos).
-        $resumenAnio = $anios->map(function ($a) use ($estAnual, $diasAnio, $hoy, $prom, $r) {
-            $vals = array_values(array_filter(array_map(fn ($e) => $e['anios'][$a] ?? null, $estAnual), fn ($x) => $x !== null));
-            $dias = $a == $hoy->year ? $hoy->dayOfYear : Carbon::create($a, 12, 31)->dayOfYear;
-
-            return [
-                'anio' => $a,
-                'valor' => $r($prom($vals)),
-                'estaciones' => count($vals),
-                'cobertura' => count($vals) ? min(100, round(100 * ($diasAnio[$a] ?? 0) / (count($vals) * $dias), 1)) : 0,
-            ];
-        })->values();
 
         return response()->json([
             'variable' => $variable,
             'sumable' => $sumable,
+            'agrupar' => $data['agrupar'],
             'tbase' => $tbase,
-            'periodos' => $periodos,
-            'por_anio' => $porAnio,
-            'promedio' => $promedio,
-            'por_estrato' => $estratos,
-            'estrato_anio' => collect($estratoAnio)->map(fn ($porA) => collect($porA)->map(fn ($xs) => $r($prom($xs)))),
-            'estaciones' => collect($estAnual)->sortByDesc('promedio')->values(),
-            'resumen_anio' => $resumenAnio,
-            'sync' => $sync,
+            'anios' => $out,
         ]);
     }
 
