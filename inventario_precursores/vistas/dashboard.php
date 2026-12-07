@@ -53,7 +53,12 @@ $dias = ['domingo', 'lunes', 'martes', 'miércoles', 'jueves', 'viernes', 'sába
 $meses = ['', 'enero', 'febrero', 'marzo', 'abril', 'mayo', 'junio', 'julio', 'agosto', 'septiembre', 'octubre', 'noviembre', 'diciembre'];
 $fechaHoy = ucfirst($dias[(int) date('w')]) . ' ' . date('j') . ' de ' . $meses[(int) date('n')] . ' de ' . date('Y');
 $irA = static fn(string $v): ?string => isset($permitidas[$v]) ? inv_url(['view' => $v]) : null;
-$ubicacion = $alcance > 0 ? 'Lab. ' . $user['lab_nombre'] : 'Bodega Central';
+$ubicacion = inv_ubicacion($user);
+// Solo cuentan como "su accion" los vales que el usuario puede autorizar o despachar; los demas
+// son seguimiento de sus propias solicitudes (AUD-2026-005/B-1).
+$accionables = count(array_filter($tareas, static fn(array $t): bool => in_array($t[1], ['Requiere su visto bueno', 'Listo para despacho y firma de entrega'], true)));
+$enSeguimiento = count($tareas) - $accionables;
+$alcanceTexto = $alcance > 0 ? ' (vista limitada a su laboratorio)' : ($alcance === 0 ? ' · consolidado de todos los laboratorios' : '');
 
 // Resumen de alertas (cada fila enlaza a la vista donde se atiende, si el usuario puede abrirla).
 $resumenAlertas = [];
@@ -72,14 +77,16 @@ if ($bajos) {
     <div class="ini-hero-copy">
       <span class="ini-eyebrow"><?= e($fechaHoy) ?></span>
       <h1><?= e($saludo) ?><?= $primerNombre !== '' ? ', ' . e($primerNombre) : '' ?></h1>
-      <p><?= $tareas
-          ? 'Tiene <b>' . count($tareas) . '</b> vale(s) que esperan su acción.'
-          : 'Está al día: no tiene vales pendientes de su acción.' ?>
-        Tablero de <b><?= e($ubicacion) ?></b><?= $alcance > 0 ? ' (vista limitada a su laboratorio)' : ' · consolidado de todos los laboratorios' ?>.</p>
+      <p><?= $accionables
+          ? 'Tiene <b>' . $accionables . '</b> vale(s) que esperan su acción.'
+          : ($enSeguimiento
+              ? 'Tiene <b>' . $enSeguimiento . '</b> vale(s) en trámite que puede seguir aquí.'
+              : 'Está al día: no tiene vales pendientes de su acción.') ?>
+        Tablero de <b><?= e($ubicacion) ?></b><?= e($alcanceTexto) ?>.</p>
       <div class="cgl-hero-brand">
-        <span class="cengi-brand-mark inv-brand-mark" aria-hidden="true"><span class="material-symbols-outlined">inventory_2</span></span>
-        <strong>SI<b>CIR</b></strong>
-        <span>· Control de Inventario de Precursores y Reactivos</span>
+        <img src="assets/img/logo-cengibodega.svg" alt="" aria-hidden="true">
+        <strong>Cengi<b>Bodega</b></strong>
+        <span>· SICIR, parte del ecosistema Cengitech</span>
       </div>
     </div>
     <div class="ini-hero-actions">

@@ -108,10 +108,26 @@ function aula_attendance_correct(PDO $db,$courseId,$assignmentId,$sessionId,$pre
         aula_attendance_sync($db,$assignmentId,$courseId);$db->commit();
     }catch(Throwable $e){if($db->inTransaction())$db->rollBack();throw $e;}
 }
+/**
+ * Enlace de una grabacion a partir de lo que pega coordinacion: el enlace del video o su codigo de insercion
+ * (<iframe src="...">). Del iframe solo se toma el src; nunca se guarda HTML.
+ * Microsoft Stream / Teams (SharePoint): el embed.aspx se reduce a su UniqueId para que quepa en 500 caracteres.
+ */
 function aula_video_source($input) {
+    $input=trim((string)$input);
+    if(preg_match('/<iframe\b[^>]*\bsrc\s*=\s*["\']([^"\']+)["\']/i',$input,$m))$input=html_entity_decode($m[1],ENT_QUOTES,'UTF-8');
+    elseif(preg_match('/^<.*>$/s',$input))return null; // otro HTML (p. ej. <video> o <div>) no se acepta
     $input=trim($input);
-    if(preg_match('/<iframe\b[^>]*\bsrc=["\']([^"\']+)["\']/i',$input,$m))$input=html_entity_decode($m[1],ENT_QUOTES,'UTF-8');
-    return aula_vimeo($input)?:aula_url($input);
+    if(strpos($input,'//')===0)$input='https:'.$input;
+    if($vimeo=aula_vimeo($input))return $vimeo;
+    $url=aula_url($input);if(!$url)return null;
+    $host=strtolower((string)parse_url($url,PHP_URL_HOST));$path=(string)parse_url($url,PHP_URL_PATH);
+    if(preg_match('/(^|\.)sharepoint\.com$/',$host)&&stripos($path,'/_layouts/15/embed.aspx')!==false) {
+        parse_str((string)parse_url($url,PHP_URL_QUERY),$q);
+        $unique=is_string($q['UniqueId']??null)?trim($q['UniqueId'],'{}'):'';
+        if(preg_match('/^[0-9a-fA-F-]{36}$/',$unique))return 'https://'.$host.$path.'?UniqueId='.$unique;
+    }
+    return $url;
 }
 function aula_preview_context(PDO $db,$seedId,$courseId,$catalog=false) {
     aula_require_teacher();
@@ -126,6 +142,12 @@ function aula_preview_context(PDO $db,$seedId,$courseId,$catalog=false) {
     if(!$a){http_response_code(403);exit('El estudiante no está asignado a este curso.');}
     return ['seed'=>$seed,'courses'=>$courses,'assignment'=>$a,'courseId'=>$courseId];
 }
+/** URL segura de regreso a la vista previa del estudiante (campo `volver` de los formularios), o null. */
+function aula_volver_previa($courseId) {
+    $v=(string)($_POST['volver']??'');
+    if(!preg_match('/^vista_previa=(\d{1,10})$/',$v,$m))return null;
+    return 'mi_aula.php?curso='.(int)$courseId.'&seccion=sesiones&vista_previa='.(int)$m[1];
+}
 function aula_preview_html($html,$seedId) {
     $html=preg_replace_callback('/href="(mi_aula\.php(?:\?[^"<>]*)?)"/',static function($m)use($seedId){$url=$m[1];return 'href="'.$url.(strpos($url,'?')===false?'?catalogo=1&amp;':'&amp;').'vista_previa='.(int)$seedId.'"';},$html);
     $html=preg_replace_callback('/<a\b([^>]*?)href="evaluacion\.php\?[^"<>]*"([^>]*)>/i',static function($m){
@@ -134,6 +156,13 @@ function aula_preview_html($html,$seedId) {
         else $attrs.=' class="aula-preview-disabled"';
         return '<a '.$attrs.' href="#" aria-disabled="true">';
     },$html);
-    $html=preg_replace('/(<form\b[^>]*>)/i','$1<fieldset disabled class="aula-preview-form">',$html);
+    // Los formularios del estudiante quedan deshabilitados; los de coordinacion (data-previa-gestion, envian a
+    // aula_gestion.php con su propio permiso) siguen activos para publicar grabaciones desde esta vista.
+    $out=preg_replace_callback('/(<form\b[^>]*>)(.*?)<\/form>/is',static function($m){
+        if(preg_match('/\bdata-previa-gestion\b/i',$m[1]))return $m[0];
+        return $m[1].'<fieldset disabled class="aula-preview-form">'.$m[2].'</fieldset></form>';
+    },$html);
+    if($out!==null)return $out;
+    $html=preg_replace('/(<form\b[^>]*>)/i','$1<fieldset disabled class="aula-preview-form">',$html); // respaldo si PCRE falla
     return str_replace('</form>','</fieldset></form>',$html);
 }

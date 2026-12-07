@@ -200,8 +200,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && $puedeGestionar) {
             }
             $db->beginTransaction();
             try {
-                cengi_instructor_eliminar($db, (int) ($_POST['id'] ?? 0));
+                $archivosFicha = cengi_instructor_eliminar($db, (int) ($_POST['id'] ?? 0));
                 $db->commit();
+                cengi_instructor_limpiar_archivos($archivosFicha);
             } catch (Throwable $e) {
                 if ($db->inTransaction()) $db->rollBack();
                 throw $e;
@@ -710,10 +711,15 @@ foreach ($paresCursoInstructorModulo as $par) {
     }
     $baseCurso = $cursoBasePorId[$cursoId];
     $instructorInfo = $instructoresPorId[$instructorId] ?? null;
-    // El enlace de evaluacion de CURSO COMPLETO para un instructor de modulo tambien se
-    // crea (ver cengi_curso_asegurar_enlaces_evaluacion()/cengi_asegurar_enlace_evaluacion_instructor()
-    // en curso_form_helpers.php), asi que se busca con la misma clave "curso-instructor-0"
-    // (curso_modulo_id NULL) que usa $enlacesPorClave para la fila principal.
+    // Un instructor de modulo ya no recibe enlace de curso completo (solo si el Aula lo
+    // crea): sin el, se usa el enlace de su primer modulo en el curso.
+    $tokenEvaluacion = $enlacesPorClave["{$cursoId}-{$instructorId}-0"] ?? null;
+    foreach ($modulosPorModuloId as $moduloIdEnlace => $moduloEnlace) {
+        if ($tokenEvaluacion !== null) break;
+        if ((int) $moduloEnlace['curso_id'] === $cursoId && isset($moduloEnlace['instructores_propios'][$instructorId])) {
+            $tokenEvaluacion = $enlacesPorClave["{$cursoId}-{$instructorId}-{$moduloIdEnlace}"] ?? null;
+        }
+    }
     $edicionesModulo[] = [
         'categoria' => $baseCurso['categoria'],
         'curso_id' => $cursoId,
@@ -728,7 +734,7 @@ foreach ($paresCursoInstructorModulo as $par) {
         'instructor_nombre' => $instructorInfo['nombre'] ?? null,
         'instructor_especialidad' => $instructorInfo['especialidad'] ?? null,
         'instructor_cv' => $instructorInfo['cv_path'] ?? null,
-        'evaluacion_token' => $enlacesPorClave["{$cursoId}-{$instructorId}-0"] ?? null,
+        'evaluacion_token' => $tokenEvaluacion,
         'total_inscritos' => $baseCurso['total_inscritos'],
         'evaluacion_promedio' => $baseCurso['evaluacion_promedio'],
     ];
@@ -1676,7 +1682,7 @@ body.inst-modal-open { overflow: hidden; }
         return '<div class="inst-card-tools"><button class="inst-icon-btn" type="button" data-edit-instructor="' + Number(instructor.id) + '" title="Editar instructor"><span class="glyphicon glyphicon-pencil"></span></button>' +
             '<form method="POST" style="margin:0;"><input type="hidden" name="accion" value="toggle_estado"><input type="hidden" name="id" value="' + Number(instructor.id) + '">' +
             '<button class="inst-icon-btn" type="submit" title="' + nextLabel + ' instructor"><span class="glyphicon ' + icon + '"></span></button></form>' +
-            '<form method="POST" style="margin:0;" onsubmit="return confirm(\'¿Eliminar este instructor definitivamente? Solo se permite si no tiene registros vinculados. Esta acción no se puede deshacer.\');"><input type="hidden" name="accion" value="eliminar"><input type="hidden" name="csrf" value="<?php echo htmlspecialchars($_SESSION['instructor_eliminar_csrf'], ENT_QUOTES, 'UTF-8'); ?>"><input type="hidden" name="id" value="' + Number(instructor.id) + '">' +
+            '<form method="POST" style="margin:0;" onsubmit="return confirm(\'¿Eliminar este instructor definitivamente? Se borra también su ficha (CV y documentos). Solo se permite si no tiene historial de cursos. Esta acción no se puede deshacer.\');"><input type="hidden" name="accion" value="eliminar"><input type="hidden" name="csrf" value="<?php echo htmlspecialchars($_SESSION['instructor_eliminar_csrf'], ENT_QUOTES, 'UTF-8'); ?>"><input type="hidden" name="id" value="' + Number(instructor.id) + '">' +
             '<button class="inst-icon-btn is-delete" type="submit" title="Eliminar instructor"><span class="glyphicon glyphicon-trash"></span></button></form></div>';
     }
     function cvChip(instructor, previewId) {

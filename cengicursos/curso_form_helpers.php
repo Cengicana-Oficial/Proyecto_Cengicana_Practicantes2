@@ -382,11 +382,9 @@ function cengi_asegurar_enlace_evaluacion_instructor(PDO $db, $cursoId, $instruc
 }
 
 /**
- * Asegura los enlaces publicos de evaluacion tanto para el instructor principal del
- * curso como para cualquier instructor distinto asignado a nivel de modulo
- * (co-ensenanza): cualquier instructor que de al menos un modulo debe tener su propio
- * enlace de evaluacion de curso completo, no solo el instructor principal. Ademas,
- * para los modulos que tienen asignacion EXPLICITA de instructor(es) propios (es decir
+ * Asegura el enlace publico de evaluacion de curso completo del instructor principal.
+ * Los instructores asignados a modulos NO reciben enlace de curso completo (antes si, y
+ * aparecian como "Todo el curso" en el informe de participacion). Para los modulos que tienen asignacion EXPLICITA de instructor(es) propios (es decir
  * $modulo['instructores'] no vacio, ver comentarios de cengi_curso_form_datos()), se
  * asegura tambien un enlace de evaluacion especifico de ese modulo. Los modulos que
  * heredan al instructor principal por fallback ($modulo['instructores'] vacio) no
@@ -402,21 +400,9 @@ function cengi_asegurar_enlace_evaluacion_instructor(PDO $db, $cursoId, $instruc
  */
 function cengi_curso_asegurar_enlaces_evaluacion(PDO $db, $cursoId, $instructorPrincipalId, array $modulos, array $moduloIds = [])
 {
+    // Solo el instructor principal tiene enlace de curso completo; quien da módulos se
+    // evalúa por cada módulo (el Aula crea el suyo de curso cuando lo necesita).
     cengi_asegurar_enlace_evaluacion_instructor($db, $cursoId, $instructorPrincipalId);
-
-    $instructoresModulos = [];
-    foreach ($modulos as $modulo) {
-        foreach ((array) ($modulo['instructores'] ?? []) as $instructorModuloId) {
-            $instructorModuloId = (int) $instructorModuloId;
-            if ($instructorModuloId > 0) {
-                $instructoresModulos[$instructorModuloId] = true;
-            }
-        }
-    }
-
-    foreach (array_keys($instructoresModulos) as $instructorModuloId) {
-        cengi_asegurar_enlace_evaluacion_instructor($db, $cursoId, $instructorModuloId);
-    }
 
     // Enlaces de evaluacion por modulo: solo para modulos con asignacion EXPLICITA de
     // instructor en curso_modulo_instructores (modulo['instructores'] no vacio). Los

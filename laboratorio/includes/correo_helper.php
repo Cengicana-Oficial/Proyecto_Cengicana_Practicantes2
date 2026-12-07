@@ -39,6 +39,14 @@ if (!function_exists('cargarPhpMailer')) {
 if (!function_exists('envCorreo')) {
     function envCorreo(string $key, ?string $default = null): ?string
     {
+        // La configuracion del portal (Administracion > Correo (SMTP)) gana sobre el .env.
+        if (str_starts_with($key, 'MAIL_') && is_file($smtpCentral = dirname(__DIR__, 2) . '/login/config/smtp_central.php')) {
+            require_once $smtpCentral;
+            if (($portal = cengi_smtp_valor($key)) !== null) {
+                return $portal;
+            }
+        }
+
         $value = getenv($key);
 
         if ($value === false && isset($_ENV[$key])) {

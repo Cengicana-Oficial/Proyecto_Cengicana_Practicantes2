@@ -21,3 +21,7 @@ CLAUDE.md
 
 # Respaldos que genera deploy/mysql/actualizar-bd.sh (contienen datos reales)
 /respaldos/
+
+# Listados generados con datos personales y scripts locales (AUD-2026-004/M-5)
+Pruebas/outputs/
+Pruebas/attendance_work/

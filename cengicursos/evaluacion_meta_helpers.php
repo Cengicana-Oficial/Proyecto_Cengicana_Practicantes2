@@ -157,6 +157,7 @@ function cengi_eval_meta_global(PDO $db, $anio = 0)
         $params[] = (int) $anio;
     }
     $stmt = $db->prepare("SELECT e.id, e.curso_id, e.instructor_id, i.nombre AS instructor, i.codigo_catedratico,
+            c.instructor_id AS principal_id, e.curso_modulo_id,
             c.codigo_curso, c.nombre_cursos, c.inicio, c.fin, m.nombre AS modulo, m.orden,
             (SELECT COUNT(*) FROM evaluaciones_instructor ei WHERE ei.enlace_id = e.id) AS respuestas,
             (SELECT COUNT(*) FROM asignaciones a JOIN participantes p ON p.id = a.participantes_id
@@ -171,8 +172,7 @@ function cengi_eval_meta_global(PDO $db, $anio = 0)
     $hoy = date('Y-m-d');
     $pctMeta = cengi_eval_meta_porcentaje($db);
     $filas = [];
-    foreach ($stmt->fetchAll(PDO::FETCH_ASSOC) as $f) {
-        $f['respuestas'] = (int) $f['respuestas'];
+    foreach (cengi_eval_meta_unir_enlace_curso($stmt->fetchAll(PDO::FETCH_ASSOC)) as $f) {
         $f['inscritos'] = (int) $f['inscritos'];
         $f['meta'] = (int) ceil($f['inscritos'] * $pctMeta / 100);
         $f['porcentaje'] = $f['inscritos'] ? round($f['respuestas'] / $f['inscritos'] * 100) : 0;
@@ -190,6 +190,38 @@ function cengi_eval_meta_global(PDO $db, $anio = 0)
         $filas[] = $f;
     }
     return $filas;
+}
+
+/**
+ * Quien solo da módulos (no es el instructor principal) se evalúa por módulo; su enlace de
+ * curso completo existe por el Aula o por versiones anteriores y no debe verse como
+ * «Todo el curso». Sin respuestas se omite; con respuestas y un solo módulo, se suman a él.
+ */
+function cengi_eval_meta_unir_enlace_curso(array $filas)
+{
+    $modulos = [];
+    foreach ($filas as $i => $f) {
+        if ($f['curso_modulo_id'] !== null) {
+            $modulos[$f['curso_id'] . '-' . $f['instructor_id']][] = $i;
+        }
+    }
+    foreach ($filas as $i => $f) {
+        $clave = $f['curso_id'] . '-' . $f['instructor_id'];
+        if ($f['curso_modulo_id'] !== null || empty($modulos[$clave]) || (int) $f['principal_id'] === (int) $f['instructor_id']) {
+            continue;
+        }
+        if ((int) $f['respuestas'] === 0) {
+            unset($filas[$i]);
+        } elseif (count($modulos[$clave]) === 1) {
+            $filas[$modulos[$clave][0]]['respuestas'] += (int) $f['respuestas'];
+            unset($filas[$i]);
+        }
+    }
+    foreach ($filas as &$f) {
+        $f['respuestas'] = (int) $f['respuestas'];
+    }
+    unset($f);
+    return array_values($filas);
 }
 
 /** Resumen por instructor de cengi_eval_meta_global(): [instructor_id => evaluables, cumple, respuestas, inscritos, porcentaje]. */

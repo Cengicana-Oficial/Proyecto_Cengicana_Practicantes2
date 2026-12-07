@@ -1,0 +1,36 @@
+# Solo para desarrollo local (Docker Desktop en Windows): sirve el código del repo sin
+# reconstruir la imagen. NO usar en el servidor de producción.
+#   docker compose -f docker-compose.prod.yml -f docker-compose.dev.yml up -d
+services:
+  app:
+    volumes:
+      - ./dockerfiles/modulos-app/no-sendfile.conf:/etc/apache2/conf-enabled/no-sendfile.conf:ro
+      - ./login/roles/roles.php:/var/www/html/login/roles/roles.php:ro
+      - ./login/roles/editar_rol.php:/var/www/html/login/roles/editar_rol.php:ro
+      - ./login/roles/crear_rol.php:/var/www/html/login/roles/crear_rol.php:ro
+      - ./login/usuarios/crear_usuario.php:/var/www/html/login/usuarios/crear_usuario.php:ro
+      - ./login/usuarios/editar_usuario.php:/var/www/html/login/usuarios/editar_usuario.php:ro
+      - ./login/Menu.php:/var/www/html/login/Menu.php:ro
+      - ./login/cengisalas_session.php:/var/www/html/login/cengisalas_session.php:ro
+      - ./login/cengisalas_gate.php:/var/www/html/login/cengisalas_gate.php:ro
+      - ./login/cengisalas_roles_api.php:/var/www/html/login/cengisalas_roles_api.php:ro
+      - ./login/cengisalas_logout.php:/var/www/html/login/cengisalas_logout.php:ro
+      - ./login/config/cengisalas_supabase.php:/var/www/html/login/config/cengisalas_supabase.php:ro
+      - ./login/config/cengisalas_access.php:/var/www/html/login/config/cengisalas_access.php:ro
+      - ./login/sso_cengisalas.php:/var/www/html/login/sso_cengisalas.php:ro
+      - ./cengisalas/index.html:/var/www/html/cengisalas/index.html:ro
+      - ./cengisalas/tablero.html:/var/www/html/cengisalas/tablero.html:ro
+      - ./cengisalas/solicitud-externa.html:/var/www/html/cengisalas/solicitud-externa.html:ro
+      - ./cengisalas/solicitud-pago.html:/var/www/html/cengisalas/solicitud-pago.html:ro
+      - ./cengisalas/seguimiento.html:/var/www/html/cengisalas/seguimiento.html:ro
+      - ./cengisalas/modules/salas/js/app.js:/var/www/html/cengisalas/modules/salas/js/app.js:ro
+      - ./cengisalas/modules/salas/css/styles.css:/var/www/html/cengisalas/modules/salas/css/styles.css:ro
+      - ./visitas:/var/www/html/visitas
+      - visitas-vendor:/var/www/html/visitas/vendor
+      - ./login/visitas_roles.php:/var/www/html/login/visitas_roles.php:ro
+      - ./login/sso_visitas.php:/var/www/html/login/sso_visitas.php:ro
+      - ./login/config/visitas_access.php:/var/www/html/login/config/visitas_access.php:ro
+      - ./dockerfiles/modulos-app/cengisalas-session.conf:/etc/apache2/conf-enabled/cengisalas-session.conf:ro
+
+volumes:
+  visitas-vendor:

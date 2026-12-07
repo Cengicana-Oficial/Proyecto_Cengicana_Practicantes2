@@ -10,7 +10,7 @@ desde la raíz del repositorio en el servidor.
 > `deploy/mysql/actualizar-bd.sh` (paso 5).
 >
 > Los scripts de `init/` corren en orden alfabético, así que cada uno lleva un prefijo numérico
-> **único y correlativo**: uno nuevo toma el siguiente número libre (hoy `63-`), aunque venga de
+> **único y correlativo**: uno nuevo toma el siguiente número libre (hoy `72-`), aunque venga de
 > otra rama. Si dos ramas usan el mismo número, se renumera al integrar.
 
 ## 1. Respaldar los archivos subidos
@@ -20,6 +20,9 @@ versionados en git se sacaron del repositorio, y `git pull` los borra del disco.
 
 ```bash
 tar czf ~/uploads-antes-de-actualizar-$(date +%Y%m%d).tgz uploads
+# Visitas pasa de Pruebas/ a visitas/: sus cartas y listados se mueven a uploads/visitas
+mkdir -p uploads/visitas
+cp -a uploads/pruebas/cartas uploads/pruebas/listado uploads/visitas/ 2>/dev/null || true
 ```
 
 ## 2. Variables de entorno (`deploy/env/*.env` del servidor)
@@ -37,6 +40,7 @@ tar czf ~/uploads-antes-de-actualizar-$(date +%Y%m%d).tgz uploads
 | `docker-compose.prod.yml` | `HOSTS_PERMITIDOS` | Ya trae `modulos.cengicana.org,localhost,127.0.0.1`. Apache responde 403 a cualquier otro `Host`, para que nadie pueda hacer que los enlaces de los correos apunten a otro dominio. Si el sitio se publica con otro nombre, agregarlo aquí. |
 | `laboratorio.env` | `LAB_PUBLIC_URL` (o `APP_URL`) | **Obligatoria:** `https://modulos.cengicana.org`. Es la base de los QR de verificación de boletas e informes. Ya no se deduce de la cabecera `Host`: sin ella los documentos se emiten sin QR y se registra un aviso en el log. |
 | `sigec.env` | `APP_URL`, `SESSION_SECURE_COOKIE` | Verificar que no queden al final las líneas de entorno local (`localhost`, `false`). |
+| `visitas.env` | `VISITS_PUBLIC_URL` | **Nueva:** `https://modulos.cengicana.org/visitas`. Base de los enlaces que reciben las instituciones (formulario de visitantes y comprobante de pago). El mismo archivo se monta ahora también como `visitas/.env`. |
 
 ## 3. Código e imagen
 
@@ -119,6 +123,36 @@ Laboratorio: archivo `.sql` y su espejo en `init/`; Comités, Solicitudes y Labo
 de las funciones de esquema, que solo corren con `ESQUEMA_MIGRANDO`). Con los permisos nuevos, un
 `ALTER TABLE` desde una página falla.
 
+## 5b. CengiSalas y Visitas
+
+Ambos módulos usan el MySQL del sistema; no dependen de servicios externos.
+
+- **CengiSalas** (reserva de salones, `cengisalas/`): base nueva `cengi_salas` con sus catálogos
+  (salones, distribuciones, instituciones), creada por el paso 5 (`init/72-cengisalas-schema.sql`).
+  El navegador usa `cengisalas/api/` con la sesión del portal. Acceso y rol (Usuario estándar,
+  Gestor, Administrador) en `usuarios_menu.cengisalas_module_access` (`init/71`), que se asigna
+  desde *Roles y permisos* dentro de CengiSalas; las cuentas se crean en *Administración > Usuarios*.
+- **Visitas** (`visitas/`, antes `Pruebas/`; `/Pruebas/public/*` redirige con 308): sigue en la base
+  `cengi_visitas` (sus datos actuales se conservan). El paso 5 le agrega las tablas y columnas de la
+  gestión de visitas, contactos, formularios de visitantes, pagos del museo y reservas de salón
+  (`init/73-visitas-gestion.sql`). Los adjuntos van a `uploads/visitas` (paso 1). Roles en
+  `login/visitas_roles.php`.
+
+- **Servicios Técnicos** (`Pruebas/`): base `servicios_tecnicos` (`init/74-servicios-tecnicos.sql`) con
+  servicios, encuestas, respuestas, accesos del módulo y seguimiento. Usa la conexión de `visitas.env`.
+  Asignar los perfiles (Admin o Profesional y su área) desde *Usuarios y Permisos* del módulo.
+
+Después del paso 5, una sola vez, consolidar los módulos de visitas del menú y copiar sus
+asignaciones a los roles nuevos:
+
+```bash
+docker compose -f docker-compose.prod.yml run --rm --no-deps -T app php deploy/migrate_visitas.php           # revisar
+docker compose -f docker-compose.prod.yml run --rm --no-deps -T app php deploy/migrate_visitas.php --apply
+```
+
+Asignar en *Roles y permisos* de CengiSalas y de Visitas el rol de cada persona que debe usarlos
+(los superadministradores tienen acceso completo).
+
 ## 6. Verificar
 
 - Entrar como superadmin y abrir: Cursos → Planificación, Pagos de inscripción, Proformas,
@@ -128,6 +162,9 @@ de las funciones de esquema, que solo corren con `ESQUEMA_MIGRANDO`). Con los pe
 - `curl -s -o /dev/null -w "%{http_code}" https://.../uploads/x.php` debe dar 403 o 404.
 - `https://.../uploads/recibos_firmados/<cualquier archivo>` debe dar 403.
 - `curl -s -o /dev/null -w "%{http_code}" -H "Host: otro.ejemplo" http://127.0.0.1:8085/login/` debe dar 403.
+- `curl -s -o /dev/null -w "%{http_code}" https://modulos.cengicana.org/login/.env` (y `/cengicursos/.env`, `/laboratorio/.env`, `/Pruebas/.env`, `/visitas/.env`) debe dar 403 o 404 (AUD-2026-004/I-4).
+- CengiSalas: crear una solicitud desde `cengisalas/solicitud-externa.html`, aprobarla desde el panel y verla en `cengisalas/tablero.html`; el seguimiento pide el código y el correo de contacto.
+- Visitas: enviar una solicitud de prueba desde `/visitas/public/solicitud_visita.php` y abrirla en el panel.
 - **IP real del visitante** (AUD-2026-003). El contenedor `app` toma la IP de `X-Forwarded-For` con `mod_remoteip`
   (`dockerfiles/modulos-app/remoteip.conf`); de ella dependen los límites por IP de login, recuperación de
   contraseña, buzón de Solicitudes, verificación de Laboratorio y encuesta de eventos. El proxy del servidor debe

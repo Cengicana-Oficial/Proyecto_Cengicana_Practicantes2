@@ -15,22 +15,28 @@ services:
       HOSTS_PERMITIDOS: modulos.cengicana.org,localhost,127.0.0.1
       # Los correos de Comités los envía comites-correos-worker, no la petición.
       COMITES_CORREO_POR_WORKER: "1"
+    # El código (incluidos cengisalas/ y visitas/ con su vendor) y la configuración de Apache
+    # van dentro de la imagen; aquí solo se montan configuración local y archivos subidos.
     volumes:
       - ./deploy/env/login.env:/var/www/html/login/.env:ro
       - ./deploy/env/cengicursos.env:/var/www/html/cengicursos/.env:ro
       - ./deploy/env/laboratorio.env:/var/www/html/laboratorio/.env:ro
       - ./deploy/env/visitas.env:/var/www/html/Pruebas/.env:ro
+      # Visitas (visitas/) usa la misma configuracion que Pruebas/ (base cengi_visitas).
+      - ./deploy/env/visitas.env:/var/www/html/visitas/.env:ro
       - ./dockerfiles/modulos-app/timezone.ini:/usr/local/etc/php/conf.d/zz-timezone.ini:ro
       - ./uploads:/var/www/html/uploads
       # Adjuntos que suben modulos que no escriben bajo /var/www/html/uploads:
-      # cartas/listados de "Solicitud de visitas" (Pruebas/) y adjuntos de
+      # adjuntos del servicio técnico (Pruebas/) y adjuntos de
       # "Solicitudes internas" (sistema_de_solicitudes/). Sin estos bind mounts
       # los archivos viven solo en la capa del contenedor y se pierden al
       # recrearlo. entrypoint.sh corrige la propiedad/permisos en cada arranque.
       - ./uploads/pruebas:/var/www/html/Pruebas/uploads
+      - ./uploads/visitas:/var/www/html/visitas/uploads
       - ./uploads/solicitudes-internas:/var/www/html/sistema_de_solicitudes/uploads
     depends_on:
-      - mysql
+      mysql:
+        condition: service_healthy
 
   sigec:
     build:
@@ -46,7 +52,8 @@ services:
       - ./deploy/env/sigec.env:/var/www/html/sigec/.env:ro
       - sigec-storage:/var/www/html/sigec/storage/app/public
     depends_on:
-      - mysql
+      mysql:
+        condition: service_healthy
 
   recibos-worker:
     # Misma imagen que "app" (la cache de build la reutiliza). Con build: propio, Compose nunca
@@ -96,6 +103,12 @@ services:
     env_file:
       - ./deploy/env/mysql.env
     command: --default-authentication-plugin=mysql_native_password --default-time-zone=-06:00
+    healthcheck:
+      test: ["CMD-SHELL", "MYSQL_PWD=\"$$MYSQL_PASSWORD\" mysql --protocol=TCP -h 127.0.0.1 -u\"$$MYSQL_USER\" -D\"$$MYSQL_DATABASE\" -e 'SELECT 1' >/dev/null 2>&1"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 60s
     ports:
       - "127.0.0.1:33063:3306"
     volumes:
