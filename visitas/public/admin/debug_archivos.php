@@ -3,7 +3,8 @@
 
 require_once __DIR__ . '/../../config/auth.php';
 require_login();
-if (!can_access('gestionar_solicitudes')) { http_response_code(403); exit('No autorizado'); }
+// Solo superadmin: este endpoint lista archivos del servidor.
+if ((int) ($_SESSION['es_superadmin'] ?? 0) !== 1) { http_response_code(403); exit('No autorizado'); }
 
 if (!isset($_SESSION['usuario'])) {
     die("No autorizado");

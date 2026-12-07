@@ -88,7 +88,7 @@ if (!function_exists('cengi_admin_header')) {
                         </div>
                     </div>
                     <span class="session-status"><i></i> Sesión activa</span>
-                    <a href="../../Pruebas/public/admin/logout.php" class="logout-link">
+                    <a href="../../visitas/public/admin/logout.php" class="logout-link">
                         <span class="material-symbols-outlined">logout</span>
                         Cerrar sesión
                     </a>

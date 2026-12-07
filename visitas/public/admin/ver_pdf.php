@@ -4,6 +4,10 @@
 require_once __DIR__ . "/../../config/auth.php";
 require_once __DIR__ . "/../../config/VisitStorage.php";
 require_login();
+if (!can_access_any(['ver_solicitudes', 'gestionar_solicitudes', 'ver_solicitudes_aprobadas'])) {
+    http_response_code(403);
+    exit('No autorizado');
+}
 
 // Obtener el nombre del archivo del parámetro GET
 $archivo = isset($_GET['file']) ? trim($_GET['file']) : null;
