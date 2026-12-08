@@ -62,13 +62,25 @@ h2{font-size:clamp(1.6rem,3.4vw,2.2rem);margin-bottom:10px}
 
 /* ---------- Tarjetas con foto (informativas) ---------- */
 .cats{display:grid;grid-template-columns:repeat(auto-fit,minmax(290px,1fr));gap:22px;margin-top:28px}
-.cat{background:#fff;border:1px solid var(--line);border-radius:var(--radius);overflow:hidden;display:flex;flex-direction:column}
+.cat{background:#fff;border:1px solid var(--line);border-radius:var(--radius);overflow:hidden;display:flex;flex-direction:column;transition:transform .2s,box-shadow .2s}
+.cat:hover{transform:translateY(-3px);box-shadow:0 12px 28px rgba(20,60,35,.12)}
 .cat .photo{
-  height:150px;display:grid;place-items:center;
-  background-image:var(--img),linear-gradient(135deg,var(--c1),var(--c2));
+  position:relative;height:150px;display:grid;place-items:center;overflow:hidden;
+  /* --img es opcional (foto); sin el valor por defecto "none" el fondo completo se descartaba */
+  background-image:var(--img,none),
+    radial-gradient(circle at 88% 12%,rgba(255,255,255,.20) 0 52px,transparent 53px),
+    radial-gradient(circle at 6% 118%,rgba(255,255,255,.14) 0 78px,transparent 79px),
+    linear-gradient(135deg,var(--c1),var(--c2));
   background-size:cover;background-position:center;
 }
-.cat .photo svg{width:56px;height:56px;stroke:#fff;fill:none;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round;filter:drop-shadow(0 2px 4px rgba(0,0,0,.25))}
+.cat .photo::after{content:"";position:absolute;inset:0;background-image:radial-gradient(rgba(255,255,255,.16) 1.2px,transparent 1.3px);background-size:16px 16px;-webkit-mask-image:linear-gradient(110deg,transparent 35%,#000);mask-image:linear-gradient(110deg,transparent 35%,#000);pointer-events:none}
+.cat .ico{position:relative;z-index:1;display:grid;place-items:center;width:86px;height:86px;border-radius:26px;background:rgba(255,255,255,.16);border:1px solid rgba(255,255,255,.35);box-shadow:0 10px 24px rgba(0,0,0,.18),inset 0 1px 0 rgba(255,255,255,.35);transition:transform .25s}
+.cat:hover .ico{transform:scale(1.06) rotate(-3deg)}
+.cat .ico svg{width:50px;height:50px;stroke:#fff;fill:none;stroke-width:2;stroke-linecap:round;stroke-linejoin:round;filter:drop-shadow(0 2px 3px rgba(0,0,0,.2))}
+.cat .ico svg .f{fill:rgba(255,255,255,.28)}
+.cat .ico svg circle{fill:#fff;stroke:none}
+.cat .ico svg .dot{stroke-width:3.6}
+@media (prefers-reduced-motion:reduce){.cat,.cat .ico{transition:none}.cat:hover{transform:none}.cat:hover .ico{transform:none}}
 .cat .txt{padding:18px 20px 22px}
 .cat h3{font-size:1.25rem;margin-bottom:6px}
 .cat p{margin:0;color:var(--ink-soft);font-size:.98rem}
@@ -156,3 +168,8 @@ footer{padding:30px 22px 50px;text-align:center;color:var(--ink-soft);font-size:
 /* campo trampa anti-spam: fuera de pantalla */
 .trampa{position:absolute;left:-10000px;width:1px;height:1px;overflow:hidden}
 .btn[disabled]{opacity:.7;cursor:wait;transform:none}
+
+/* Pregunta 3 (Si/No) y bloque de propuesta */
+.choices-sino{grid-template-columns:repeat(2,minmax(0,1fr));max-width:560px}
+#bloquePropuesta{border-left:3px solid #bfe3cc;padding-left:16px;margin-left:2px}
+@media (max-width:520px){.choices-sino{grid-template-columns:1fr}#bloquePropuesta{padding-left:12px}}

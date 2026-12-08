@@ -105,7 +105,16 @@ $abrirPaso = static function (string $clave) use ($pasos, $pasoActual, $numeroPa
         <div class="section-title">Idea #<?= $ideaId ?> · <?= e($ideaDetail['area']) ?><?= $ideaDetail['area_otra'] ? ': ' . e($ideaDetail['area_otra']) : '' ?></div>
         <div class="section-sub"><?= badge_idea_estado($estado) ?> <?= badge_idea_puntaje($puntaje) ?> Recibida el <?= e(date('d/m/Y H:i', strtotime((string) $ideaDetail['creado_en']))) ?></div>
     </div>
-    <a class="btn-outline" href="index.php?view=buzon#idea-<?= $ideaId ?>"><i class="ti ti-arrow-left"></i>Volver al buzon</a>
+    <div class="idea-head-actions">
+        <?php if (can_delete_records($user)): ?>
+            <form method="post" action="index.php?view=buzon" class="inline-form" data-confirm="¿Eliminar la idea #<?= $ideaId ?>? Se borran también su análisis, historial y adjunto. No se puede deshacer."><?= csrf_field() ?>
+                <input type="hidden" name="action" value="eliminar_idea">
+                <input type="hidden" name="id" value="<?= $ideaId ?>">
+                <button type="submit" class="btn-outline btn-delete" title="Solo administradores"><i class="ti ti-trash"></i>Eliminar</button>
+            </form>
+        <?php endif; ?>
+        <a class="btn-outline" href="index.php?view=buzon#idea-<?= $ideaId ?>"><i class="ti ti-arrow-left"></i>Volver al buzon</a>
+    </div>
 </div>
 <nav class="idea-decision-buttons" aria-label="Acciones de la propuesta">
     <?php if ($canEditReview): ?><a class="btn-outline" href="#paso-analisis">Análisis</a><?php endif; ?>
@@ -136,15 +145,25 @@ $abrirPaso = static function (string $clave) use ($pasos, $pasoActual, $numeroPa
             <dl class="idea-card-body">
                 <dt>Situacion o problema</dt>
                 <dd><?= nl2br(e($ideaDetail['situacion'])) ?></dd>
-                <dt>Propuesta de mejora</dt>
-                <dd><?= nl2br(e($ideaDetail['propuesta'])) ?></dd>
-                <dt>Beneficio esperado</dt>
-                <dd><?= nl2br(e($ideaDetail['beneficio'])) ?></dd>
+                <?php if ((int) ($ideaDetail['tiene_propuesta'] ?? 1) === 1): ?>
+                    <dt>Propuesta de mejora</dt>
+                    <dd><?= nl2br(e($ideaDetail['propuesta'])) ?></dd>
+                    <dt>Beneficio esperado</dt>
+                    <dd><?= nl2br(e($ideaDetail['beneficio'])) ?></dd>
+                <?php else: ?>
+                    <dt>Propuesta de mejora</dt>
+                    <dd class="idea-sin-propuesta"><i class="ti ti-info-circle"></i> Sin propuesta: la persona solo reportó la situación. El equipo puede plantear la solución en el análisis.</dd>
+                <?php endif; ?>
             </dl>
-            <?php if ($ideaDetail['foto_ruta']): ?>
-                <a class="idea-photo" href="buzon_foto.php?id=<?= $ideaId ?>" target="_blank" rel="noopener">
-                    <img src="buzon_foto.php?id=<?= $ideaId ?>" alt="Foto adjunta a la idea #<?= $ideaId ?>" loading="lazy">
-                </a>
+            <?php if ($ideaAdjunto = idea_adjunto($ideaDetail)): ?>
+                <?php [$adjEsImagen, $adjNombre, $adjIcono] = $ideaAdjunto; ?>
+                <?php if ($adjEsImagen): ?>
+                    <a class="idea-photo" href="buzon_foto.php?id=<?= $ideaId ?>" target="_blank" rel="noopener">
+                        <img src="buzon_foto.php?id=<?= $ideaId ?>" alt="Foto adjunta a la idea #<?= $ideaId ?>" loading="lazy">
+                    </a>
+                <?php else: ?>
+                    <a class="idea-file" href="buzon_foto.php?id=<?= $ideaId ?>" target="_blank" rel="noopener"><i class="ti <?= e($adjIcono) ?>"></i><span><?= e($adjNombre) ?></span></a>
+                <?php endif; ?>
             <?php endif; ?>
         </div>
         <div class="idea-remitente">
@@ -197,10 +216,31 @@ $abrirPaso = static function (string $clave) use ($pasos, $pasoActual, $numeroPa
         <div>
     <?php endif; ?>
 
+    <div class="idea-fold-tools">
+        <button type="button" class="btn-outline btn-sm" data-fold-all="open"><i class="ti ti-arrows-maximize"></i>Expandir todo</button>
+        <button type="button" class="btn-outline btn-sm" data-fold-all="close"><i class="ti ti-arrows-minimize"></i>Contraer todo</button>
+    </div>
+
     <?php $letra = 'A'; ?>
     <?php foreach ($gruposFicha as $grupo => [$grupoTitulo, $grupoAyuda, $grupoIcono, $grupoCampos]): ?>
-        <fieldset class="idea-group">
-            <legend><span class="idea-group-letter"><?= $letra++ ?></span><i class="ti <?= e($grupoIcono) ?>"></i><?= e($grupoTitulo) ?></legend>
+        <?php
+        // Avance del bloque: sus campos y, en "Que se necesita", el costo y los responsables.
+        $grupoLlenos = count(array_filter($grupoCampos, static fn(string $c): bool => $rev($c) !== ''));
+        $grupoTotal = count($grupoCampos);
+        if ($grupo === 'necesidades') {
+            $grupoTotal += 2;
+            $grupoLlenos += ($rev('costo_estimado') !== '' || $rev('costo_detalle') !== '' ? 1 : 0) + ($responsableIds ? 1 : 0);
+        }
+        // Abierto si le falta algo (o si hubo un error al guardar); los completos quedan plegados.
+        $grupoAbierto = $ideaRevisionNoGuardada || $grupoLlenos < $grupoTotal;
+        ?>
+        <details class="idea-group idea-fold<?= $grupoLlenos === $grupoTotal ? ' is-complete' : '' ?>" data-idea-fold <?= $grupoAbierto ? 'open' : '' ?>>
+            <summary class="idea-fold-summary">
+                <span class="idea-group-letter"><?= $letra++ ?></span><i class="ti <?= e($grupoIcono) ?>"></i>
+                <span class="idea-fold-title"><?= e($grupoTitulo) ?></span>
+                <span class="idea-fold-count" data-fold-count><?= $grupoLlenos ?>/<?= $grupoTotal ?></span>
+                <i class="ti ti-chevron-down idea-fold-chevron"></i>
+            </summary>
             <p class="idea-group-help"><?= e($grupoAyuda) ?></p>
             <div class="idea-group-fields">
                 <?php foreach ($grupoCampos as $campo): ?>
@@ -247,6 +287,17 @@ $abrirPaso = static function (string $clave) use ($pasos, $pasoActual, $numeroPa
                                 <=> [!in_array((int) $b['id'], $responsablesMarcados, true), $b['nombre']]);
                             ?>
                             <input type="hidden" name="responsables_enviados" value="1">
+                            <?php // Solo se muestran los elegidos; la lista completa se abre al cambiarlos. ?>
+                            <div class="idea-resp-chips" data-resp-chips>
+                                <?php foreach ($ideaCandidatos as $candidato): ?>
+                                    <?php if (in_array((int) $candidato['id'], $responsablesMarcados, true)): ?>
+                                        <span class="idea-resp-chip"><i class="ti ti-user-check"></i><?= e($candidato['nombre']) ?><?php if ($candidato['programa']): ?> <small><?= e($candidato['programa']) ?></small><?php endif; ?></span>
+                                    <?php endif; ?>
+                                <?php endforeach; ?>
+                                <span class="idea-empty" data-resp-vacio <?= $responsablesMarcados ? 'hidden' : '' ?>>Sin responsables asignados.</span>
+                            </div>
+                            <details class="idea-resp-picker" data-resp-picker <?= $responsablesMarcados ? '' : 'open' ?>>
+                                <summary><i class="ti ti-users-plus"></i><span data-resp-toggle-text><?= $responsablesMarcados ? 'Cambiar responsables' : 'Elegir responsables' ?></span><i class="ti ti-chevron-down idea-fold-chevron"></i></summary>
                             <div class="idea-responsables-tools">
                                 <input class="form-control" type="search" placeholder="Buscar usuario o programa..." oninput="filterIdeaResponsables(this)" aria-label="Buscar usuario">
                                 <span class="idea-responsables-count" data-responsables-count><?= count($responsablesMarcados) ?> seleccionado(s)</span>
@@ -260,6 +311,7 @@ $abrirPaso = static function (string $clave) use ($pasos, $pasoActual, $numeroPa
                                 <?php endforeach; ?>
                                 <p class="idea-empty hidden" data-responsables-vacio>Ningun usuario coincide con la busqueda.</p>
                             </div>
+                            </details>
                         <?php elseif ($ideaResponsables): ?>
                             <div class="detail-value"><?= e(implode(', ', array_column($ideaResponsables, 'nombre'))) ?></div>
                         <?php else: ?>
@@ -268,7 +320,7 @@ $abrirPaso = static function (string $clave) use ($pasos, $pasoActual, $numeroPa
                     </div>
                 <?php endif; ?>
             </div>
-        </fieldset>
+        </details>
     <?php endforeach; ?>
 
     <fieldset class="idea-group">

@@ -1,4 +1,4 @@
-// Buzon de ideas (buzon.php): ejemplos por area, contadores, vista previa de foto y validacion.
+// Buzon de ideas (buzon.php): ejemplos por area, pregunta Si/No de propuesta, contadores, adjunto y validacion.
 (function () {
   const IDEAS = {
     "Procesos y trabajo de campo": [
@@ -62,21 +62,44 @@
     t.addEventListener('input', () => { c.textContent = t.value.length; t.classList.remove('invalid'); });
   });
 
-  // --- Foto con vista previa
+  // --- Pregunta 3: con "Si" se habilitan la propuesta (4) y el beneficio (5)
+  function tienePropuesta() {
+    const r = form.querySelector('input[name=tiene_propuesta]:checked');
+    return r ? r.value : '';
+  }
+  function mostrarPropuesta() {
+    const si = tienePropuesta() === 'si';
+    $('bloquePropuesta').hidden = !si;
+    $('errPropuesta').style.display = 'none';
+    ['propuesta', 'beneficio'].forEach(id => { $(id).disabled = !si; if (!si) $(id).classList.remove('invalid'); });
+    document.querySelector('[data-num-adjunto]').textContent = si ? '6' : '4';
+    if (si) $('propuesta').focus({ preventScroll: true });
+  }
+  form.querySelectorAll('input[name=tiene_propuesta]').forEach(r => r.addEventListener('change', mostrarPropuesta));
+  ['propuesta', 'beneficio'].forEach(id => { $(id).disabled = tienePropuesta() !== 'si'; });
+
+  // --- Adjunto: foto con vista previa o documento con su nombre
   const foto = $('foto');
+  const TIPOS = ['jpg', 'jpeg', 'png', 'pdf', 'docx', 'xlsx'];
+  const textoFoto = $('nombreFoto').textContent;
   function limpiarFoto() {
     foto.value = ''; $('preview').style.display = 'none'; $('quitarFoto').style.display = 'none';
-    $('nombreFoto').textContent = 'Ningún archivo seleccionado'; $('errFoto').style.display = 'none';
+    $('nombreFoto').textContent = textoFoto; $('errFoto').style.display = 'none';
   }
   foto.addEventListener('change', () => {
     const f = foto.files[0];
     if (!f) { limpiarFoto(); return; }
-    const ok = ['image/jpeg', 'image/png'].includes(f.type) && f.size <= 5 * 1024 * 1024;
+    const ext = (f.name.split('.').pop() || '').toLowerCase();
+    const ok = TIPOS.includes(ext) && f.size <= 10 * 1024 * 1024;
     if (!ok) { limpiarFoto(); $('errFoto').style.display = 'block'; return; }
     $('errFoto').style.display = 'none';
-    $('nombreFoto').textContent = f.name;
-    $('preview').src = URL.createObjectURL(f);
-    $('preview').style.display = 'block';
+    $('nombreFoto').textContent = f.name + ' · ' + (f.size / 1024 / 1024).toFixed(1).replace('.0', '') + ' MB';
+    if (['jpg', 'jpeg', 'png'].includes(ext)) {
+      $('preview').src = URL.createObjectURL(f);
+      $('preview').style.display = 'block';
+    } else {
+      $('preview').style.display = 'none';
+    }
     $('quitarFoto').style.display = 'inline';
   });
   $('quitarFoto').addEventListener('click', limpiarFoto);
@@ -91,7 +114,9 @@
   function validar() {
     let ok = true;
     if (!form.querySelector('input[name=area]:checked')) { $('errArea').style.display = 'block'; ok = false; }
-    ['situacion', 'propuesta', 'beneficio'].forEach(id => {
+    if (!tienePropuesta()) { $('errPropuesta').style.display = 'block'; ok = false; }
+    const campos = tienePropuesta() === 'si' ? ['situacion', 'propuesta', 'beneficio'] : ['situacion'];
+    campos.forEach(id => {
       const el = $(id);
       const bad = el.value.trim().length < 5;
       el.classList.toggle('invalid', bad);
@@ -102,7 +127,7 @@
     mail.classList.toggle('invalid', badMail);
     if (badMail) ok = false;
     if (!ok) {
-      const first = document.querySelector('.invalid, #errArea[style*="block"]');
+      const first = document.querySelector('.invalid, #errArea[style*="block"], #errPropuesta[style*="block"]');
       if (first) first.scrollIntoView({ behavior: 'smooth', block: 'center' });
     }
     return ok;
@@ -125,5 +150,6 @@
     document.querySelectorAll('[data-count]').forEach(c => c.textContent = '0');
     document.querySelectorAll('.invalid').forEach(el => el.classList.remove('invalid'));
     $('errArea').style.display = 'none';
+    mostrarPropuesta();
   });
 })();

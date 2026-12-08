@@ -39,27 +39,31 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         $foto = guardar_foto_idea($_FILES['foto'] ?? null);
 
         $pdo->prepare(
-            'INSERT INTO ideas (area, area_otra, situacion, propuesta, beneficio, foto_ruta, foto_mime, anonimo, nombre, correo)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
+            'INSERT INTO ideas (area, area_otra, situacion, tiene_propuesta, propuesta, beneficio, foto_ruta, foto_mime, foto_nombre, anonimo, nombre, correo)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
         )->execute([
             $idea['area'],
             $idea['area_otra'],
             $idea['situacion'],
+            $idea['tiene_propuesta'],
             $idea['propuesta'],
             $idea['beneficio'],
             $foto['ruta'] ?? null,
             $foto['mime'] ?? null,
+            $foto['nombre'] ?? null,
             $idea['anonimo'],
             $idea['nombre'],
             $idea['correo'],
         ]);
+        // El id se toma aqui: buzon_registrar_envio hace otro INSERT y cambiaria lastInsertId().
+        $ideaId = (int) $pdo->lastInsertId();
 
         buzon_registrar_envio($pdo, $ipCliente, $correoAcuse);
 
         // Acuse de recibo a quien la envio (solo si dejo correo y no es anonima).
         // Un fallo de correo nunca impide guardar la idea.
         try {
-            $nuevaIdea = ['id' => (int) $pdo->lastInsertId()] + $idea;
+            $nuevaIdea = ['id' => $ideaId] + $idea;
             $aviso = notify_idea_submitter($pdo, $nuevaIdea, 'recibida');
             if ($aviso !== '') {
                 registrar_historial_idea($pdo, $nuevaIdea['id'], 0, $aviso);
@@ -83,6 +87,7 @@ $enviada = isset($_GET['enviada']) && $errorEnvio === '';
 $oldValue = static fn(string $key): string => e((string) ($old[$key] ?? ''));
 $oldArea = (string) ($old['area'] ?? '');
 $oldAnonimo = !empty($old['anonimo']);
+$oldPropuesta = (string) ($old['tiene_propuesta'] ?? '');
 $assetVersion = static fn(string $path): int => (int) @filemtime(__DIR__ . '/' . $path);
 ?>
 <!DOCTYPE html>
@@ -131,38 +136,40 @@ $assetVersion = static fn(string $path): int => (int) @filemtime(__DIR__ . '/' .
     <div class="cats">
       <!-- Para agregar fotos: guarda la imagen en assets/img/ y agrega --img:url('assets/img/archivo.jpg') al style de .photo. -->
       <article class="cat">
-        <div class="photo" style="--c1:#3e8e5a;--c2:#1f5a3a">
-          <svg viewBox="0 0 48 48" aria-hidden="true"><path d="M6 38c6-10 12-14 18-14s12 4 18 14"/><path d="M24 24V10M24 10l-6 6M24 10l6 6"/></svg>
+        <div class="photo" style="--c1:#3e9a5e;--c2:#175233">
+          <span class="ico"><svg viewBox="0 0 48 48" aria-hidden="true"><path d="M8 41h32"/><path d="M13 45h22" opacity=".55"/><path d="M24 41V22"/><path class="f" d="M24 29c-7 0-11-4.5-11-11 7 0 11 4.5 11 11z"/><path class="f" d="M24 24c0-6.5 4-11 11-11 0 6.5-4 11-11 11z"/><path d="M38 6l2.5 2.5L38 11M40.5 8.5H33"/></svg></span>
         </div>
         <div class="txt"><h3>Procesos y trabajo de campo</h3><p>Optimizar actividades, reducir tiempos, facilitar labores y organizar mejor el trabajo diario.</p></div>
       </article>
-
       <article class="cat">
-        <div class="photo" style="--c1:#2d7f8e;--c2:#164650">
-          <svg viewBox="0 0 48 48" aria-hidden="true"><path d="M18 6h12M20 6v14L9 40a3 3 0 0 0 3 4h24a3 3 0 0 0 3-4L28 20V6"/><path d="M14 32h20"/></svg>
+        <div class="photo" style="--c1:#2d8a9a;--c2:#14434d">
+          <span class="ico"><svg viewBox="0 0 48 48" aria-hidden="true"><path d="M18 5h12M20.5 5v13L10.6 36.4A4 4 0 0 0 14.1 42h19.8a4 4 0 0 0 3.5-5.6L27.5 18V5"/><path class="f" d="M14.5 29h19l4 7.4a3 3 0 0 1-2.7 4.6H13.2a3 3 0 0 1-2.7-4.6z"/><circle cx="21" cy="34" r="1.6"/><circle cx="27" cy="31.5" r="1.1"/><path d="M38 9l1 2.4 2.4 1-2.4 1-1 2.4-1-2.4-2.4-1 2.4-1z"/></svg></span>
         </div>
         <div class="txt"><h3>Investigación y calidad</h3><p>Mejorar protocolos, registros, manejo de muestras, ensayos, resultados y calidad de los datos.</p></div>
       </article>
-
       <article class="cat">
-        <div class="photo" style="--c1:#d9962b;--c2:#8a5410">
-          <svg viewBox="0 0 48 48" aria-hidden="true"><path d="M24 5l16 6v12c0 10-7 17-16 20C15 40 8 33 8 23V11z"/><path d="M17 24l5 5 9-10"/></svg>
+        <div class="photo" style="--c1:#e0a02e;--c2:#8a5410">
+          <span class="ico"><svg viewBox="0 0 48 48" aria-hidden="true"><path class="f" d="M24 4.5l15.5 6v11.5c0 10.2-6.6 17.6-15.5 21.5C15.1 39.6 8.5 32.2 8.5 22V10.5z"/><path d="M24 31.5s-7.5-4.4-7.5-9.6a4 4 0 0 1 7.5-2 4 4 0 0 1 7.5 2c0 5.2-7.5 9.6-7.5 9.6z"/></svg></span>
         </div>
         <div class="txt"><h3>Seguridad y bienestar</h3><p>Prevenir accidentes, mejorar las condiciones de trabajo y cuidar la salud del equipo.</p></div>
       </article>
-
       <article class="cat">
-        <div class="photo" style="--c1:#7a9a2e;--c2:#41561a">
-          <svg viewBox="0 0 48 48" aria-hidden="true"><path d="M8 40V24M20 40V14M32 40V28M44 40H4"/><path d="M8 18l12-8 12 10 10-10"/></svg>
+        <div class="photo" style="--c1:#82a832;--c2:#3f5716">
+          <span class="ico"><svg viewBox="0 0 48 48" aria-hidden="true"><path d="M5 43h38"/><rect class="f" x="8" y="31" width="8" height="12" rx="1.6"/><rect class="f" x="20" y="25" width="8" height="18" rx="1.6"/><rect class="f" x="32" y="19" width="8" height="24" rx="1.6"/><path d="M8 22l10-8 7 5 14-12"/><path d="M33 7h6v6"/></svg></span>
         </div>
         <div class="txt"><h3>Recursos y eficiencia</h3><p>Aprovechar mejor materiales, equipos, instalaciones, tiempo y presupuesto.</p></div>
       </article>
-
       <article class="cat">
-        <div class="photo" style="--c1:#5a6fb0;--c2:#2a3568">
-          <svg viewBox="0 0 48 48" aria-hidden="true"><circle cx="16" cy="18" r="6"/><circle cx="33" cy="20" r="5"/><path d="M5 40c0-8 5-12 11-12s11 4 11 12M28 31c2-1 4-1.5 5-1.5 6 0 10 4 10 11"/></svg>
+        <div class="photo" style="--c1:#5b72bd;--c2:#28336b">
+          <span class="ico"><svg viewBox="0 0 48 48" aria-hidden="true"><path class="f" d="M5 10a4 4 0 0 1 4-4h19a4 4 0 0 1 4 4v10a4 4 0 0 1-4 4H16l-7 5.5V24a4 4 0 0 1-4-4z"/><path d="M36 17h3a4 4 0 0 1 4 4v10a4 4 0 0 1-4 4v5.5L32 35H24a4 4 0 0 1-4-4v-3"/><path class="dot" d="M12.5 15h.01M18.5 15h.01M24.5 15h.01"/></svg></span>
         </div>
         <div class="txt"><h3>Comunicación y trabajo en equipo</h3><p>Mejorar la colaboración entre departamentos, el ambiente laboral y la comunicación interna.</p></div>
+      </article>
+      <article class="cat">
+        <div class="photo" style="--c1:#5c7a6b;--c2:#243a30">
+          <span class="ico"><svg viewBox="0 0 48 48" aria-hidden="true"><path class="f" d="M24 5a12.5 12.5 0 0 0-7.4 22.6c1.4 1 2.2 2.6 2.2 4.3V34h10.4v-2.1c0-1.7.8-3.3 2.2-4.3A12.5 12.5 0 0 0 24 5z"/><path d="M19 38.5h10M21 43h6"/><path d="M24 34v-8l-3.5-3.5M24 26l3.5-3.5"/><path d="M40 6v5M37.5 8.5h5M7 30v3M5.5 31.5h3"/></svg></span>
+        </div>
+        <div class="txt"><h3>Otra idea</h3><p>¿Tu idea no encaja en ningún tema? También es bienvenida: elige «Otra» en el formulario.</p></div>
       </article>
     </div>
   </section>
@@ -184,7 +191,7 @@ $assetVersion = static fn(string $path): int => (int) @filemtime(__DIR__ . '/' .
       <?php if ($errorEnvio !== ''): ?>
         <div class="alerta-error" role="alert">
           <?= e($errorEnvio) ?>
-          <?php if (!empty($_FILES['foto']['name'])): ?><br>Si habías elegido una foto, vuelve a seleccionarla.<?php endif; ?>
+          <?php if (!empty($_FILES['foto']['name'])): ?><br>Si habías elegido un archivo, vuelve a seleccionarlo.<?php endif; ?>
         </div>
       <?php endif; ?>
 
@@ -218,32 +225,44 @@ $assetVersion = static fn(string $path): int => (int) @filemtime(__DIR__ . '/' .
         </fieldset>
 
         <fieldset>
-          <label class="label" for="propuesta">3. ¿Cuál es tu propuesta de mejora?</label>
-          <p class="hint">No tiene que ser perfecta. Una idea inicial también vale.</p>
-          <textarea id="propuesta" name="propuesta" maxlength="800" required><?= $oldValue('propuesta') ?></textarea>
-          <div class="count"><span data-count="propuesta">0</span>/800</div>
-          <div class="error">Escribe tu propuesta de mejora.</div>
+          <legend>3. ¿Tienes alguna propuesta para corregirlo?</legend>
+          <p class="hint">Si aún no la tienes, no pasa nada: reportar el problema ya ayuda.</p>
+          <div class="choices choices-sino" id="tienePropuesta">
+            <label class="choice"><input type="radio" name="tiene_propuesta" value="si" required<?= $oldPropuesta === 'si' ? ' checked' : '' ?>><span>Sí, tengo una propuesta</span></label>
+            <label class="choice"><input type="radio" name="tiene_propuesta" value="no"<?= $oldPropuesta === 'no' ? ' checked' : '' ?>><span>No, solo quiero reportarlo</span></label>
+          </div>
+          <div class="error" id="errPropuesta" style="display:none">Elige Sí o No.</div>
         </fieldset>
 
-        <fieldset>
-          <label class="label" for="beneficio">4. ¿Qué beneficio tendría esta propuesta?</label>
-          <p class="hint">Por ejemplo: ahorro de tiempo, menos riesgos, mejores datos, menor costo.</p>
-          <textarea id="beneficio" name="beneficio" maxlength="500" required><?= $oldValue('beneficio') ?></textarea>
-          <div class="count"><span data-count="beneficio">0</span>/500</div>
-          <div class="error">Indica qué se lograría con tu idea.</div>
-        </fieldset>
+        <div id="bloquePropuesta"<?= $oldPropuesta === 'si' ? '' : ' hidden' ?>>
+          <fieldset>
+            <label class="label" for="propuesta">4. ¿Cuál es tu propuesta de mejora?</label>
+            <p class="hint">No tiene que ser perfecta. Una idea inicial también vale.</p>
+            <textarea id="propuesta" name="propuesta" maxlength="800"><?= $oldValue('propuesta') ?></textarea>
+            <div class="count"><span data-count="propuesta">0</span>/800</div>
+            <div class="error">Escribe tu propuesta de mejora.</div>
+          </fieldset>
+
+          <fieldset>
+            <label class="label" for="beneficio">5. ¿Qué beneficio tendría esta propuesta?</label>
+            <p class="hint">Por ejemplo: ahorro de tiempo, menos riesgos, mejores datos, menor costo.</p>
+            <textarea id="beneficio" name="beneficio" maxlength="500"><?= $oldValue('beneficio') ?></textarea>
+            <div class="count"><span data-count="beneficio">0</span>/500</div>
+            <div class="error">Indica qué se lograría con tu idea.</div>
+          </fieldset>
+        </div>
 
         <fieldset>
-          <span class="label">5. Foto de apoyo (opcional)</span>
-          <p class="hint">Una imagen ayuda a entender el problema. Formatos JPG o PNG, hasta 5 MB.</p>
+          <span class="label"><span data-num-adjunto><?= $oldPropuesta === 'si' ? '6' : '4' ?></span>. Foto o archivo de apoyo (opcional)</span>
+          <p class="hint">Una foto, un PDF, un Word o un Excel ayudan a entender el problema. Hasta 10 MB.</p>
           <label class="drop" for="foto">
-            <svg viewBox="0 0 48 48" aria-hidden="true"><rect x="6" y="12" width="36" height="28" rx="4"/><circle cx="24" cy="26" r="7"/><path d="M17 12l3-5h8l3 5"/></svg>
-            <span><strong>Toca para elegir o tomar una foto</strong><br><span id="nombreFoto" style="color:var(--ink-soft);font-size:.93rem">Ningún archivo seleccionado</span></span>
-            <input type="file" id="foto" name="foto" accept="image/jpeg,image/png">
+            <svg viewBox="0 0 48 48" aria-hidden="true"><path d="M28 6H14a4 4 0 0 0-4 4v28a4 4 0 0 0 4 4h20a4 4 0 0 0 4-4V16z"/><path d="M28 6v10h10"/><path d="M24 34V22"/><path d="M19 27l5-5 5 5"/></svg>
+            <span><strong>Toca para elegir una foto o un archivo</strong><br><span id="nombreFoto" style="color:var(--ink-soft);font-size:.93rem">JPG, PNG, PDF, Word (.docx) o Excel (.xlsx)</span></span>
+            <input type="file" id="foto" name="foto" accept="image/jpeg,image/png,application/pdf,.pdf,.docx,.xlsx,application/vnd.openxmlformats-officedocument.wordprocessingml.document,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet">
           </label>
-          <div class="error" id="errFoto">El archivo debe ser JPG o PNG y pesar menos de 5 MB.</div>
+          <div class="error" id="errFoto">El archivo debe ser JPG, PNG, PDF, Word (.docx) o Excel (.xlsx) y pesar menos de 10 MB.</div>
           <img id="preview" alt="Vista previa de la foto seleccionada">
-          <button type="button" id="quitarFoto">Quitar foto</button>
+          <button type="button" id="quitarFoto">Quitar archivo</button>
         </fieldset>
 
         <fieldset>
