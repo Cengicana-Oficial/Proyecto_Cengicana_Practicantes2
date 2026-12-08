@@ -112,7 +112,8 @@ function menu_modulo_meta($nombre)
     } elseif ($modulo === 'inventario de precursores') {
         $ruta = '../inventario_precursores/index.php';
         $icono = 'inventory_2';
-        $nombreVisible = 'SICIR · Inventario de precursores';
+        $nombreVisible = 'CengiBodegas';
+        $logo = 'assets/img/logo-cengibodegas.svg';
     } elseif ($modulo === 'solicitudes internas') {
         $ruta = '../sistema_de_solicitudes/index.php';
         $icono = 'assignment';
@@ -129,9 +130,13 @@ function menu_modulo_meta($nombre)
     } elseif ($modulo === 'cengisalas') {
         $ruta = '../cengisalas/index.html?panel=1';
         $icono = 'meeting_room';
+        $nombreVisible = 'CengiSalas';
+        $logo = 'assets/img/logo-cengisalas.svg';
     } elseif (in_array($modulo, ['visitas', 'visitas cengisalas', 'solicitud de visitas'], true)) {
         $ruta = 'sso_visitas.php';
         $icono = 'tour';
+        $nombreVisible = 'CengiVisitas';
+        $logo = 'assets/img/logo-cengivisitas.svg';
     } elseif (in_array($modulo, ['servicio tecnico','servicios tecnicos'], true) && ($esSuperadmin || !empty($GLOBALS['techModuleAccess']))) {
         $ruta = '../Pruebas/index.php';
         $icono = 'build';
