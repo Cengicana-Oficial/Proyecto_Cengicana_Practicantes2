@@ -146,8 +146,15 @@ function initProgramCards() {
 }
 
 function updateTipoForm() {
-  const tipo = document.getElementById('tipo').value;
+  const checkedTipo = document.querySelector('#nueva-solicitud input[name="tipo"]:checked');
+  const tipo = checkedTipo ? checkedTipo.value : '';
   const campoProgramaDestino = document.getElementById('campo-programa-destino');
+  const destinoFijo = document.getElementById('destino-fijo');
+  if (destinoFijo) {
+    destinoFijo.classList.toggle('hidden', tipo === 'apoyo');
+    const texto = destinoFijo.querySelector('[data-destino-fijo]');
+    if (texto) texto.textContent = tipo === '' ? 'Elige primero el tipo' : 'Administracion';
+  }
   const programaOrigen = document.getElementById('programa_origen_id');
   const programaOrigenLabel = document.getElementById('programa_origen_label');
   const programaOrigenHint = document.getElementById('programa_origen_hint');
@@ -158,34 +165,25 @@ function updateTipoForm() {
 
   if (!programaOrigen) return;
 
-  const administracionOption = Array.from(programaOrigen.options).find((option) => {
-    return option.dataset.programName === 'administracion';
-  });
-
-  if (tipo === 'compra' || tipo === 'ti') {
-    if (administracionOption) programaOrigen.value = administracionOption.value;
-    programaOrigen.disabled = true;
-    programaOrigen.classList.add('is-locked');
-    if (programaOrigenLabel) {
-      programaOrigenLabel.innerHTML = 'Area responsable <span class="req">*</span>';
-    }
-    if (programaOrigenHint) {
-      programaOrigenHint.textContent = 'Compras y Soporte TI se asignan automaticamente a Administracion.';
-    }
-  } else {
-    if (tipo === 'apoyo' && programaOrigen.dataset.userProgramId) {
-      programaOrigen.value = programaOrigen.dataset.userProgramId;
-    }
-    programaOrigen.disabled = false;
-    programaOrigen.classList.remove('is-locked');
-    if (programaOrigenLabel) {
-      programaOrigenLabel.innerHTML = 'Area / programa origen <span class="req">*</span>';
-    }
-    if (programaOrigenHint) {
-      programaOrigenHint.textContent = tipo === 'apoyo'
-        ? 'Para apoyo, la solicitud sale desde tu area y se envia al area seleccionada abajo.'
-        : '';
-    }
+  // El origen siempre es el area que solicita (la del usuario; el superadmin puede elegirla).
+  // En Compra y Soporte TI solo el destino es fijo: Administracion.
+  const ownProgram = programaOrigen.dataset.userProgramId || '';
+  const hasOwnOption = Array.from(programaOrigen.options).some((option) => option.value === ownProgram);
+  if (hasOwnOption && !programaOrigen.dataset.touched) {
+    programaOrigen.value = ownProgram;
+  }
+  programaOrigen.disabled = programaOrigen.dataset.lockedByRole === '1';
+  programaOrigen.classList.toggle('is-locked', programaOrigen.disabled);
+  if (programaOrigenLabel) {
+    programaOrigenLabel.innerHTML = 'Area solicitante <span class="req">*</span>';
+  }
+  if (programaOrigenHint) {
+    const textos = {
+      compra: 'Sale desde el area que solicita y llega a Administracion, que gestiona las compras.',
+      ti: 'Sale desde el area que solicita y llega a Administracion, que gestiona el soporte TI.',
+      apoyo: 'Sale desde el area que solicita y llega al jefe del programa que elijas.',
+    };
+    programaOrigenHint.textContent = textos[tipo] || 'Elige el tipo de solicitud para ver a quien llega.';
   }
 
   if (programaDestino) {
@@ -220,6 +218,121 @@ function updatePermissionPanels() {
         : 'Permisos automaticos por jerarquia del rol.';
     }
   });
+}
+
+// Nueva solicitud: tarjetas de tipo, contadores, atajos de fecha y resumen lateral en vivo.
+function initNuevaSolicitud() {
+  const form = document.getElementById('nueva-solicitud');
+  if (!form) return;
+  const $ = (selector) => form.querySelector(selector);
+  const origen = $('#programa_origen_id');
+  const destino = $('#programa_destino_id');
+  const titulo = $('#titulo');
+  const descripcion = $('#descripcion');
+  const fecha = $('#fecha_requerida');
+  const filesList = $('[data-dropzone-files]');
+  const today = form.dataset.today || new Date().toISOString().slice(0, 10);
+  const tipoNombres = { compra: 'Compra', ti: 'Soporte TI', apoyo: 'Apoyo entre areas' };
+  const placeholders = {
+    compra: ['Ej.: Compra de reactivos para analisis de suelos', '¿Que se necesita comprar, cuantas unidades y para que? Si tienes cotizacion, adjuntala.'],
+    ti: ['Ej.: La impresora del laboratorio no imprime', '¿Que equipo o sistema falla, desde cuando y que mensaje aparece? Una captura ayuda mucho.'],
+    apoyo: ['Ej.: Apoyo con muestreo de suelos en campo', '¿Que necesitas del otro programa, para cuando y con que proposito?'],
+  };
+
+  const value = (name) => { const el = form.querySelector(`input[name="${name}"]:checked`); return el ? el.value : ''; };
+  const optionText = (select) => (select && select.value && select.selectedOptions[0] ? select.selectedOptions[0].textContent.trim() : '');
+  const daysBetween = (a, b) => Math.round((new Date(b + 'T00:00:00') - new Date(a + 'T00:00:00')) / 86400000);
+  const addDays = (base, days) => { const d = new Date(base + 'T00:00:00'); d.setDate(d.getDate() + days); return d.toISOString().slice(0, 10); };
+  const formatDate = (iso) => new Date(iso + 'T00:00:00').toLocaleDateString('es-GT', { day: 'numeric', month: 'short', year: 'numeric' });
+  const grow = (area) => { area.style.height = 'auto'; area.style.height = Math.min(area.scrollHeight + 2, 520) + 'px'; };
+  const setSum = (key, text) => { const el = form.querySelector(`[data-sum="${key}"]`); if (el) el.textContent = text; };
+  const setCheck = (key, ok, visible = true) => {
+    const li = form.querySelector(`[data-check="${key}"]`);
+    if (!li) return;
+    li.hidden = !visible;
+    li.classList.toggle('is-done', ok);
+    li.querySelector('i').className = 'ti ' + (ok ? 'ti-circle-check-filled' : 'ti-circle');
+  };
+
+  const refresh = () => {
+    const tipo = value('tipo');
+    form.classList.toggle('is-empty', tipo === '');
+    if (placeholders[tipo]) {
+      titulo.placeholder = placeholders[tipo][0];
+      descripcion.placeholder = placeholders[tipo][1];
+    }
+    const tituloLen = titulo.value.length;
+    const descLen = descripcion.value.trim().length;
+    const countTitulo = form.querySelector('[data-count-for="titulo"]');
+    const countDesc = form.querySelector('[data-count-for="descripcion"]');
+    if (countTitulo) { countTitulo.textContent = tituloLen + '/180'; countTitulo.classList.toggle('is-near', tituloLen > 160); }
+    if (countDesc) countDesc.textContent = descLen + ' caracter' + (descLen === 1 ? '' : 'es');
+
+    const desde = optionText(origen) || 'Tu programa';
+    const hacia = tipo === 'apoyo' ? (optionText(destino) || '¿?') : (tipo ? 'Administracion' : '');
+    setSum('tipo', tipoNombres[tipo] || '—');
+    setSum('ruta', tipo ? desde + ' → ' + hacia : '—');
+    const prioridad = value('prioridad');
+    setSum('prioridad', prioridad ? prioridad.charAt(0).toUpperCase() + prioridad.slice(1) : '—');
+    const prioridadEl = form.querySelector('[data-sum="prioridad"]');
+    if (prioridadEl) prioridadEl.className = prioridad ? 'is-' + prioridad : '';
+    if (fecha.value) {
+      const dias = daysBetween(today, fecha.value);
+      setSum('fecha', formatDate(fecha.value) + (dias >= 0 ? ` (${dias === 0 ? 'hoy' : 'en ' + dias + ' dia' + (dias === 1 ? '' : 's')})` : ' (ya paso)'));
+    } else {
+      setSum('fecha', 'Sin fecha');
+    }
+    const nFiles = filesList ? filesList.querySelectorAll('li').length : 0;
+    setSum('adjuntos', nFiles ? nFiles + ' archivo' + (nFiles === 1 ? '' : 's') : 'Ninguno');
+    form.querySelectorAll('.nr-quick-dates button').forEach((b) => b.classList.toggle('is-active', fecha.value === addDays(today, Number(b.dataset.days))));
+
+    const checks = { tipo: tipo !== '', titulo: titulo.value.trim() !== '', descripcion: descLen > 0 };
+    if (tipo === 'apoyo') checks.destino = destino && destino.value !== '';
+    setCheck('tipo', checks.tipo);
+    setCheck('destino', Boolean(checks.destino), tipo === 'apoyo');
+    setCheck('titulo', checks.titulo);
+    setCheck('descripcion', checks.descripcion);
+    const total = Object.keys(checks).length;
+    const done = Object.values(checks).filter(Boolean).length;
+    const progress = form.querySelector('[data-nr-progress]');
+    const bar = form.querySelector('[data-nr-bar]');
+    if (progress) progress.textContent = done === total ? 'Lista para enviar' : `${done} de ${total} listos`;
+    if (bar) bar.style.width = Math.round((done / total) * 100) + '%';
+    form.classList.toggle('is-ready', done === total);
+  };
+
+  form.querySelectorAll('input[name="tipo"]').forEach((radio) => radio.addEventListener('change', () => {
+    updateTipoForm();
+    refresh();
+    // En pantallas angostas, llevar al siguiente paso.
+    if (window.matchMedia('(max-width: 1100px)').matches) {
+      const next = form.querySelector('[data-needs-tipo]');
+      if (next) next.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }
+  }));
+  if (origen) origen.addEventListener('change', () => { origen.dataset.touched = '1'; refresh(); });
+  form.querySelectorAll('.nr-quick-dates button').forEach((button) => button.addEventListener('click', () => {
+    fecha.value = addDays(today, Number(button.dataset.days));
+    refresh();
+  }));
+  descripcion.addEventListener('input', () => grow(descripcion));
+  form.addEventListener('input', refresh);
+  form.addEventListener('change', refresh);
+  if (filesList) new MutationObserver(refresh).observe(filesList, { childList: true });
+
+  // Al intentar enviar con faltantes, llevar al primer campo pendiente.
+  form.addEventListener('invalid', (event) => {
+    form.classList.add('was-submitted');
+    const first = form.querySelector(':invalid:not(fieldset)');
+    if (first === event.target) {
+      const section = event.target.closest('.nr-section');
+      if (section) section.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    }
+  }, true);
+
+  updateTipoForm();
+  grow(descripcion);
+  refresh();
 }
 
 function initUserSearch() {
@@ -455,15 +568,118 @@ function initRowActions() {
   window.addEventListener('resize', closeMenu);
   window.addEventListener('scroll', closeMenu, true);
 
-  // Al cambiar el programa o el rol de un usuario, avisar que hay un cambio pendiente de guardar.
-  document.querySelectorAll('.user-program-select').forEach((select) => {
-    const row = select.closest('tr');
-    select.addEventListener('change', () => {
-      const changed = Array.from(row.querySelectorAll('.user-program-select'))
-        .some((field) => field.value !== (field.dataset.original || ''));
+}
+
+// Al cambiar el programa o el rol de un usuario: marcar la fila, mostrar Guardar/Deshacer
+// en la propia fila y avisar si la combinacion no se podra guardar.
+function initUserRowEdits() {
+  const usersBody = document.getElementById('users-table-body');
+  const directionId = usersBody ? (usersBody.dataset.directionProgram || '') : '';
+  document.querySelectorAll('#users-table-body tr').forEach((row) => {
+    const fields = Array.from(row.querySelectorAll('.user-program-select'));
+    if (!fields.length) return;
+    const program = row.querySelector('select[name="programa_id"]');
+    const role = row.querySelector('select[name="rol_id"]');
+    const save = row.querySelector('[data-row-save]');
+    const hint = row.querySelector('[data-row-hint]');
+    const saveButton = save ? save.querySelector('button[type="submit"]') : null;
+
+    const refresh = () => {
+      const changed = fields.some((field) => field.value !== (field.dataset.original || ''));
       row.classList.toggle('is-dirty', changed);
+      if (save) save.hidden = !changed;
+      const problem = changed ? userRoleProblem(role, program, directionId) : '';
+      if (hint) {
+        hint.hidden = problem === '';
+        hint.innerHTML = problem ? '<i class="ti ti-alert-triangle"></i>' + problem : '';
+      }
+      if (saveButton) saveButton.disabled = problem !== '';
+    };
+    fields.forEach((field) => field.addEventListener('change', refresh));
+    const undo = row.querySelector('[data-row-undo]');
+    if (undo) undo.addEventListener('click', () => {
+      fields.forEach((field) => { field.value = field.dataset.original || ''; });
+      refresh();
     });
   });
+}
+
+// Mensaje de requisito incumplido para un rol y un programa elegidos ('' si esta bien).
+function userRoleProblem(roleSelect, programSelect, directionId) {
+  const option = roleSelect && roleSelect.selectedOptions[0];
+  const kind = option ? (option.dataset.kind || '') : '';
+  const programId = programSelect ? programSelect.value : '';
+  if (kind === 'jefe' && !programId) return 'Un jefe necesita el programa que dirige.';
+  if (kind === 'director' && directionId && programId !== directionId) return 'Un director debe tener el programa Direccion.';
+  return '';
+}
+
+// Agregar al modulo: explica el rol elegido, completa Direccion para el director
+// y resume en una frase lo que quedara guardado.
+function initAddUserForm() {
+  const form = document.getElementById('agregar_usuario_form');
+  if (!form) return;
+  const person = document.getElementById('agregar_usuario_buscar');
+  const personId = document.getElementById('agregar_usuario_id');
+  const role = document.getElementById('agregar_usuario_rol');
+  const program = document.getElementById('agregar_usuario_programa');
+  const roleHint = form.querySelector('[data-role-hint]');
+  const programHint = form.querySelector('[data-program-hint]');
+  const summary = form.querySelector('[data-add-summary]');
+  const submit = document.getElementById('agregar_usuario_submit');
+  const directionId = form.dataset.directionProgram || '';
+  const roleText = {
+    colaborador: 'Creara solicitudes desde su programa y vera el seguimiento de las suyas.',
+    jefe: 'Recibira y gestionara las solicitudes que lleguen a su programa y podra delegarlas a su equipo.',
+    director: 'Vera todas las solicitudes en solo lectura y gestionara las dirigidas a Direccion.',
+  };
+  const defaultRoleHint = roleHint ? roleHint.textContent : '';
+  const defaultProgramHint = programHint ? programHint.textContent : '';
+
+  const refresh = () => {
+    const option = role && role.selectedOptions[0];
+    const kind = option ? (option.dataset.kind || '') : '';
+    if (roleHint) roleHint.textContent = roleText[kind] || defaultRoleHint;
+    if (programHint) {
+      programHint.textContent = kind === 'jefe' ? 'Obligatorio: el programa que dirigira.'
+        : kind === 'director' ? 'Se asigna Direccion automaticamente.'
+        : defaultProgramHint;
+    }
+    const problem = userRoleProblem(role, program, directionId);
+    if (program) program.classList.toggle('is-invalid', problem !== '');
+    if (submit) submit.disabled = problem !== '';
+
+    if (!summary) return;
+    const who = personId && personId.value ? person.value.split(' — ')[0] : '';
+    const programName = program && program.value ? program.selectedOptions[0].textContent.trim() : '';
+    summary.classList.toggle('is-warn', problem !== '');
+    if (problem) {
+      summary.textContent = problem;
+    } else if (who && option && option.value) {
+      summary.innerHTML = '';
+      const strong = (text) => { const b = document.createElement('strong'); b.textContent = text; return b; };
+      summary.append(strong(who), ' quedara como ', strong(option.textContent.trim()),
+        programName ? ' en ' : ' sin programa', programName ? strong(programName) : '', '.');
+    } else {
+      summary.textContent = who ? 'Ahora elige su rol y su programa.' : 'Elige la persona, su rol y su programa.';
+    }
+  };
+
+  if (role) role.addEventListener('change', () => {
+    const option = role.selectedOptions[0];
+    if (option && option.dataset.kind === 'director' && directionId && program) program.value = directionId;
+    refresh();
+  });
+  if (program) program.addEventListener('change', refresh);
+  if (person) {
+    person.addEventListener('input', () => setTimeout(refresh, 0));
+    person.addEventListener('blur', () => setTimeout(refresh, 0));
+  }
+  // La seleccion de la busqueda llega por mousedown/Enter: se revisa despues del clic o la tecla.
+  form.addEventListener('mousedown', () => setTimeout(refresh, 0));
+  form.addEventListener('click', () => setTimeout(refresh, 0));
+  form.addEventListener('keyup', () => setTimeout(refresh, 0));
+  refresh();
 }
 
 function initNotifications() {
@@ -531,18 +747,60 @@ function initSidebarToggle() {
   }
 }
 
+// Vista Correos: pestañas de plantillas (ligadas a la prueba) y filtro del historial.
+function initMailView() {
+  const studio = document.querySelector('[data-mail-studio]');
+  if (studio) {
+    const tabs = studio.querySelectorAll('[data-mail-tab]');
+    const testInput = studio.querySelector('[data-mail-test-template]');
+    const testLabel = studio.querySelector('[data-mail-test-label]');
+    tabs.forEach((tab) => {
+      tab.addEventListener('click', () => {
+        const key = tab.dataset.mailTab;
+        tabs.forEach((t) => {
+          const on = t === tab;
+          t.classList.toggle('is-active', on);
+          t.setAttribute('aria-selected', on ? 'true' : 'false');
+        });
+        studio.querySelectorAll('[data-mail-preview]').forEach((pane) => { pane.hidden = pane.dataset.mailPreview !== key; });
+        if (testInput) testInput.value = key;
+        if (testLabel) testLabel.textContent = tab.textContent.trim();
+        const url = new URL(window.location.href);
+        url.searchParams.set('plantilla', key);
+        url.searchParams.delete('message');
+        window.history.replaceState(null, '', url);
+      });
+    });
+  }
+
+  const filterButtons = document.querySelectorAll('[data-mail-log-filter]');
+  filterButtons.forEach((button) => {
+    button.addEventListener('click', () => {
+      const mode = button.dataset.mailLogFilter;
+      filterButtons.forEach((b) => b.classList.toggle('is-active', b === button));
+      let visible = 0;
+      document.querySelectorAll('[data-mail-log-row]').forEach((row) => {
+        const show = mode === 'todos' || row.dataset.mailLogRow === mode;
+        row.hidden = !show;
+        if (show) visible += 1;
+      });
+      const empty = document.querySelector('.mail-log-empty');
+      if (empty) empty.hidden = visible > 0;
+    });
+  });
+}
+
 document.addEventListener('DOMContentLoaded', () => {
   initSidebarToggle();
   initUserSearch();
+  initAddUserForm();
   initProgramCards();
   initRowActions();
+  initUserRowEdits();
   initNotifications();
 
-  const tipo = document.getElementById('tipo');
-  if (tipo) {
-    tipo.addEventListener('change', updateTipoForm);
-    updateTipoForm();
-  }
+  initNuevaSolicitud();
+  initMailView();
 
   document.querySelectorAll('[data-permission-role]').forEach((select) => {
     select.addEventListener('change', updatePermissionPanels);
@@ -1132,17 +1390,34 @@ document.addEventListener('DOMContentLoaded', () => {
     if (!list) return;
     const text = document.querySelector(`[data-filter-list="${selector}"]`);
     const program = document.querySelector(`[data-filter-program="${selector}"]`);
+    const attention = document.querySelector(`[data-filter-attention="${selector}"]`);
+    const counter = document.querySelector(`[data-filter-count="${selector}"]`);
+    const empty = list.querySelector('[data-filter-empty]');
     const apply = () => {
       const q = text ? text.value.trim().toLowerCase() : '';
       const p = program ? program.value : '';
-      list.querySelectorAll('[data-filter-text]').forEach((row) => {
+      const onlyAttention = attention && attention.getAttribute('aria-pressed') === 'true';
+      const rows = list.querySelectorAll('[data-filter-text]');
+      let visible = 0;
+      rows.forEach((row) => {
         const okText = q === '' || row.dataset.filterText.includes(q);
         const okProgram = p === '' || row.dataset.program === p;
-        row.hidden = !(okText && okProgram);
+        const okAttention = !onlyAttention || row.dataset.attention === '1';
+        row.hidden = !(okText && okProgram && okAttention);
+        if (!row.hidden) visible += 1;
       });
+      if (empty) empty.hidden = visible > 0 || rows.length === 0;
+      if (counter) {
+        const filtered = visible !== rows.length;
+        counter.textContent = filtered ? `${visible} de ${rows.length} usuarios` : `${rows.length} usuario${rows.length === 1 ? '' : 's'}`;
+      }
     };
     if (text) text.addEventListener('input', apply);
     if (program) program.addEventListener('change', apply);
+    if (attention) attention.addEventListener('click', () => {
+      attention.setAttribute('aria-pressed', attention.getAttribute('aria-pressed') === 'true' ? 'false' : 'true');
+      apply();
+    });
   });
 });
 
@@ -1159,3 +1434,82 @@ document.addEventListener('DOMContentLoaded', () => {
   }));
   select.addEventListener('change', mark);
 });
+
+// Ideas: bloques del analisis plegables (contador por bloque, expandir/contraer todo).
+document.addEventListener('DOMContentLoaded', () => {
+  const folds = document.querySelectorAll('[data-idea-fold]');
+  if (!folds.length) return;
+  // Los textarea autoajustables miden 0 mientras el bloque esta cerrado: se reajustan al abrirlo.
+  const grow = (area) => {
+    area.style.height = 'auto';
+    area.style.height = Math.min(area.scrollHeight + 2, 480) + 'px';
+  };
+  const count = () => folds.forEach((fold) => {
+    const points = fold.querySelectorAll('[data-punto]');
+    const done = fold.querySelectorAll('[data-punto].is-filled').length;
+    const label = fold.querySelector('[data-fold-count]');
+    if (label) label.textContent = done + '/' + points.length;
+    fold.classList.toggle('is-complete', points.length > 0 && done === points.length);
+  });
+  folds.forEach((fold) => fold.addEventListener('toggle', () => {
+    if (fold.open) fold.querySelectorAll('textarea[data-autogrow]').forEach(grow);
+  }));
+  document.querySelectorAll('[data-fold-all]').forEach((button) => button.addEventListener('click', () => {
+    const open = button.dataset.foldAll === 'open';
+    folds.forEach((fold) => { fold.open = open; });
+  }));
+  // Un campo obligatorio dentro de un bloque cerrado: se abre para mostrar el error.
+  document.addEventListener('invalid', (event) => {
+    const fold = event.target.closest && event.target.closest('[data-idea-fold]');
+    if (fold) fold.open = true;
+  }, true);
+  document.addEventListener('input', count);
+  document.addEventListener('change', count);
+  count();
+});
+
+// Ideas: responsables de seguimiento. Se ven solo los elegidos (con boton para quitarlos);
+// la lista completa con buscador queda plegada en "Cambiar responsables".
+document.addEventListener('DOMContentLoaded', () => {
+  const chips = document.querySelector('[data-resp-chips]');
+  if (!chips) return;
+  const empty = chips.querySelector('[data-resp-vacio]');
+  const picker = document.querySelector('[data-resp-picker]');
+  const toggleText = picker && picker.querySelector('[data-resp-toggle-text]');
+  const boxes = () => Array.from(document.querySelectorAll('[name="responsables[]"]'));
+  const render = () => {
+    chips.querySelectorAll('.idea-resp-chip').forEach((c) => c.remove());
+    const checked = boxes().filter((b) => b.checked);
+    checked.forEach((box) => {
+      const source = box.parentElement.querySelector('span');
+      const chip = document.createElement('span');
+      chip.className = 'idea-resp-chip';
+      chip.innerHTML = '<i class="ti ti-user-check"></i>';
+      chip.append(...Array.from(source.childNodes).map((n) => n.cloneNode(true)));
+      const remove = document.createElement('button');
+      remove.type = 'button';
+      remove.title = 'Quitar';
+      remove.setAttribute('aria-label', 'Quitar a ' + source.firstChild.textContent.trim());
+      remove.innerHTML = '<i class="ti ti-x"></i>';
+      remove.addEventListener('click', () => {
+        box.checked = false;
+        box.dispatchEvent(new Event('change', { bubbles: true }));
+      });
+      chip.appendChild(remove);
+      chips.insertBefore(chip, empty);
+    });
+    if (empty) empty.hidden = checked.length > 0;
+    if (toggleText) toggleText.textContent = checked.length ? 'Cambiar responsables' : 'Elegir responsables';
+  };
+  boxes().forEach((box) => box.addEventListener('change', render));
+  render();
+});
+
+// Formularios con data-confirm: piden confirmacion antes de enviarse (p. ej. eliminar).
+document.addEventListener('submit', (event) => {
+  const form = event.target.closest('form[data-confirm]');
+  if (form && !window.confirm(form.dataset.confirm)) {
+    event.preventDefault();
+    event.stopImmediatePropagation();
+  }
+}, true);

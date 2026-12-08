@@ -264,6 +264,18 @@ function app_esquema_database(PDO $pdo): void
         ) ENGINE=InnoDB"
     );
 
+    // Pregunta "¿Tienes una propuesta?" (si es 0, propuesta y beneficio quedan vacios)
+    // y adjunto de apoyo: foto o documento con su nombre original.
+    app_add_column_if_missing($pdo, 'ideas', 'tiene_propuesta', 'TINYINT(1) NOT NULL DEFAULT 1 AFTER situacion');
+    app_add_column_if_missing($pdo, 'ideas', 'foto_nombre', 'VARCHAR(160) NULL AFTER foto_mime');
+    $fotoMimeLargo = (int) $pdo->query(
+        "SELECT CHARACTER_MAXIMUM_LENGTH FROM information_schema.columns
+         WHERE table_schema = DATABASE() AND table_name = 'ideas' AND column_name = 'foto_mime'"
+    )->fetchColumn();
+    if ($fotoMimeLargo > 0 && $fotoMimeLargo < 120) {
+        $pdo->exec('ALTER TABLE ideas MODIFY foto_mime VARCHAR(120) NULL');
+    }
+
     // Estados del seguimiento: 'revisada' (version anterior) pasa a 'en_analisis'.
     $estadoTipo = (string) $pdo->query(
         "SELECT COLUMN_TYPE FROM information_schema.columns
@@ -353,6 +365,29 @@ function app_esquema_database(PDO $pdo): void
             error VARCHAR(255) NULL,
             creado_en TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
             INDEX idx_correo_registro_creado (creado_en)
+        ) ENGINE=InnoDB"
+    );
+
+    // Altas de personal: el jefe pide la cuenta de alguien para su programa; el administrador
+    // la crea en el portal y, al existir el correo, la persona queda en el programa del jefe.
+    $pdo->exec(
+        "CREATE TABLE IF NOT EXISTS altas_personal (
+            id INT AUTO_INCREMENT PRIMARY KEY,
+            programa_id INT NOT NULL,
+            nombre VARCHAR(150) NOT NULL,
+            correo VARCHAR(190) NOT NULL,
+            cargo VARCHAR(150) NULL,
+            nota VARCHAR(500) NULL,
+            estado ENUM('pendiente','completada','descartada','cancelada') NOT NULL DEFAULT 'pendiente',
+            solicitado_por INT NOT NULL,
+            solicitado_en TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            resuelto_por INT NULL,
+            resuelto_en DATETIME NULL,
+            usuario_id INT NULL,
+            motivo VARCHAR(500) NULL,
+            INDEX idx_altas_estado (estado, programa_id),
+            INDEX idx_altas_correo (correo),
+            FOREIGN KEY (programa_id) REFERENCES programas(id) ON DELETE CASCADE
         ) ENGINE=InnoDB"
     );
 

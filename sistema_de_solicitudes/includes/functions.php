@@ -226,6 +226,62 @@ function can_manage_users(array $user): bool
     return has_permission($user, 'solicitudes_internas.usuarios.gestionar');
 }
 
+/** Eliminar solicitudes e ideas (p. ej. pruebas): solo administradores del modulo. */
+function can_delete_records(array $user): bool
+{
+    return is_superadmin($user) || can_manage_users($user);
+}
+
+/** Borra un archivo de uploads/ (ruta relativa guardada en la base); ignora rutas fuera de uploads. */
+function borrar_archivo_subido(?string $ruta): void
+{
+    if (!$ruta) {
+        return;
+    }
+    $base = realpath(__DIR__ . '/../uploads');
+    $path = realpath(__DIR__ . '/../' . $ruta);
+    if ($base !== false && $path !== false && str_starts_with($path, $base . DIRECTORY_SEPARATOR) && is_file($path)) {
+        @unlink($path);
+    }
+}
+
+/**
+ * Elimina una solicitud con todo lo relacionado (seguimientos, adjuntos, asignaciones,
+ * tareas y avisos: ON DELETE CASCADE) y sus archivos. Devuelve el codigo eliminado.
+ */
+function eliminar_solicitud(PDO $pdo, int $requestId): string
+{
+    $stmt = $pdo->prepare('SELECT codigo FROM solicitudes WHERE id = ?');
+    $stmt->execute([$requestId]);
+    $codigo = $stmt->fetchColumn();
+    if ($codigo === false) {
+        throw new RuntimeException('La solicitud ya no existe.');
+    }
+    $rutas = $pdo->prepare('SELECT ruta FROM adjuntos WHERE solicitud_id = ?');
+    $rutas->execute([$requestId]);
+    $archivos = $rutas->fetchAll(PDO::FETCH_COLUMN);
+
+    $pdo->prepare('DELETE FROM solicitudes WHERE id = ?')->execute([$requestId]);
+    foreach ($archivos as $ruta) {
+        borrar_archivo_subido((string) $ruta);
+    }
+
+    return (string) $codigo;
+}
+
+/** Elimina una idea del buzon con su analisis, responsables, historial y adjunto. */
+function eliminar_idea(PDO $pdo, int $ideaId): void
+{
+    $stmt = $pdo->prepare('SELECT foto_ruta FROM ideas WHERE id = ?');
+    $stmt->execute([$ideaId]);
+    $idea = $stmt->fetch();
+    if (!$idea) {
+        throw new RuntimeException('La idea ya no existe.');
+    }
+    $pdo->prepare('DELETE FROM ideas WHERE id = ?')->execute([$ideaId]);
+    borrar_archivo_subido($idea['foto_ruta'] ?? null);
+}
+
 function can_view_programs(array $user): bool
 {
     return has_permission($user, 'solicitudes_internas.programas.ver') || has_permission($user, 'solicitudes_internas.programas.gestionar');
@@ -398,7 +454,8 @@ function estado_label(string $estado): string
 function next_codigo(PDO $pdo): string
 {
     $year = date('Y');
-    $stmt = $pdo->prepare('SELECT COUNT(*) + 1 FROM solicitudes WHERE codigo LIKE ?');
+    // Siguiente al mayor numero del año (no COUNT+1: tras eliminar una solicitud repetiria un codigo).
+    $stmt = $pdo->prepare('SELECT COALESCE(MAX(CAST(SUBSTRING_INDEX(codigo, \'-\', -1) AS UNSIGNED)), 0) + 1 FROM solicitudes WHERE codigo LIKE ?');
     $stmt->execute(["SOL-{$year}-%"]);
 
     return 'SOL-' . $year . '-' . str_pad((string) $stmt->fetchColumn(), 3, '0', STR_PAD_LEFT);
@@ -583,6 +640,127 @@ function colaborador_role_id(PDO $menuPdo): ?int
     }
 
     return null;
+}
+
+/**
+ * Suma a una persona al programa: si no tenia acceso al modulo se le da con el rol de
+ * colaborador; si ya lo tenia, conserva su rol. Lo usan Mi equipo y las altas de personal.
+ */
+function team_add_member(PDO $pdo, PDO $menuPdo, array $moduleIds, int $userId, int $programId): void
+{
+    if (!$moduleIds) {
+        throw new RuntimeException('El modulo Solicitudes Internas no esta registrado en la base principal.');
+    }
+    $roleStmt = $menuPdo->prepare(
+        'SELECT rol_id FROM usuario_modulo WHERE usuario_id = ? AND modulo_id IN (' . implode(',', array_fill(0, count($moduleIds), '?')) . ') LIMIT 1'
+    );
+    $roleStmt->execute(array_merge([$userId], $moduleIds));
+    $currentRole = $roleStmt->fetch();
+    if (!$currentRole || empty($currentRole['rol_id'])) {
+        $colaboradorRoleId = colaborador_role_id($menuPdo);
+        if ($colaboradorRoleId === null) {
+            throw new RuntimeException('No hay un rol de colaborador con permisos de Solicitudes internas. Pide al administrador que lo cree.');
+        }
+        require_once __DIR__ . '/../../login/config/roles_modulo.php';
+        foreach ($moduleIds as $moduloId) {
+            cengi_rm_asignar($menuPdo, $userId, $moduloId, $colaboradorRoleId);
+        }
+    }
+    save_user_program($pdo, $userId, $programId);
+}
+
+/*
+ * Altas de personal
+ * -----------------
+ * El jefe no crea cuentas de la plataforma: pide el alta (nombre y correo) desde
+ * Mi equipo. El administrador la ve en Usuarios y crea la cuenta en el portal con
+ * los datos ya llenos. Al existir una cuenta con ese correo, la persona queda en
+ * el programa del jefe (altas_sincronizar) y la solicitud de alta se completa.
+ */
+function altas_disponibles(PDO $pdo): bool
+{
+    static $disponible = null;
+    if ($disponible === null) {
+        $disponible = (bool) $pdo->query(
+            "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = DATABASE() AND table_name = 'altas_personal'"
+        )->fetchColumn();
+    }
+
+    return $disponible;
+}
+
+/**
+ * Altas con su programa, quien las pidio y, si ya hay cuenta con ese correo, su id y programa.
+ * $programId limita a un programa; $soloPendientes deja solo las que esperan.
+ */
+function altas_listar(PDO $pdo, string $menuDbName, ?int $programId = null, bool $soloPendientes = true): array
+{
+    if (!altas_disponibles($pdo)) {
+        return [];
+    }
+    $where = [];
+    $params = [];
+    if ($soloPendientes) {
+        $where[] = "a.estado = 'pendiente'";
+    }
+    if ($programId !== null) {
+        $where[] = 'a.programa_id = ?';
+        $params[] = $programId;
+    }
+    $stmt = $pdo->prepare(
+        "SELECT a.*, p.nombre AS programa, us.nombre AS solicitante, ur.nombre AS resolvio,
+                cu.id AS cuenta_id, cup.programa_id AS cuenta_programa_id, cpp.nombre AS cuenta_programa
+         FROM altas_personal a
+         INNER JOIN programas p ON p.id = a.programa_id
+         LEFT JOIN {$menuDbName}.usuarios us ON us.id = a.solicitado_por
+         LEFT JOIN {$menuDbName}.usuarios ur ON ur.id = a.resuelto_por
+         LEFT JOIN {$menuDbName}.usuarios cu ON LOWER(cu.correo) = LOWER(a.correo)
+         LEFT JOIN usuario_programa cup ON cup.usuario_id = cu.id
+         LEFT JOIN programas cpp ON cpp.id = cup.programa_id
+         " . ($where ? 'WHERE ' . implode(' AND ', $where) : '') . "
+         ORDER BY a.estado = 'pendiente' DESC, a.solicitado_en DESC
+         LIMIT 100"
+    );
+    $stmt->execute($params);
+
+    return $stmt->fetchAll();
+}
+
+function altas_pendientes_count(PDO $pdo): int
+{
+    return altas_disponibles($pdo)
+        ? (int) $pdo->query("SELECT COUNT(*) FROM altas_personal WHERE estado = 'pendiente'")->fetchColumn()
+        : 0;
+}
+
+/**
+ * Completa las altas pendientes cuya cuenta ya existe y no tiene programa: la suma al
+ * programa pedido (como colaborador si no tenia rol en el modulo). Devuelve las altas
+ * completadas para avisar. Si la cuenta ya esta en otro programa, la deja pendiente.
+ */
+function altas_sincronizar(PDO $pdo, PDO $menuPdo, string $menuDbName, array $moduleIds): array
+{
+    $completadas = [];
+    foreach (altas_listar($pdo, $menuDbName) as $alta) {
+        $cuentaId = (int) ($alta['cuenta_id'] ?? 0);
+        $cuentaPrograma = (int) ($alta['cuenta_programa_id'] ?? 0);
+        if ($cuentaId <= 0 || ($cuentaPrograma > 0 && $cuentaPrograma !== (int) $alta['programa_id'])) {
+            continue;
+        }
+        try {
+            if ($cuentaPrograma === 0) {
+                team_add_member($pdo, $menuPdo, $moduleIds, $cuentaId, (int) $alta['programa_id']);
+            }
+            $pdo->prepare(
+                "UPDATE altas_personal SET estado = 'completada', usuario_id = ?, resuelto_en = NOW() WHERE id = ? AND estado = 'pendiente'"
+            )->execute([$cuentaId, (int) $alta['id']]);
+            $completadas[] = $alta;
+        } catch (Throwable $exception) {
+            error_log('Solicitudes internas: no se pudo completar el alta ' . $alta['id'] . ': ' . $exception->getMessage());
+        }
+    }
+
+    return $completadas;
 }
 
 /*
@@ -1291,7 +1469,19 @@ const IDEA_PUNTAJE_RECOMENDADA = 70;
 const IDEA_PUNTAJE_RESERVAS = 50;
 const IDEA_TEXTO_MAX = 4000;
 const BUZON_FOTO_TIPOS = ['image/jpeg' => 'jpg', 'image/png' => 'png'];
-const BUZON_FOTO_MAX_BYTES = 5 * 1024 * 1024;
+/**
+ * Adjuntos aceptados en el buzon: extension => [mime con el que se guarda y se entrega,
+ * mimes que puede detectar finfo para ese archivo]. Los Office (.docx/.xlsx) son zip.
+ */
+const BUZON_ADJUNTO_TIPOS = [
+    'jpg' => ['image/jpeg', ['image/jpeg']],
+    'jpeg' => ['image/jpeg', ['image/jpeg']],
+    'png' => ['image/png', ['image/png']],
+    'pdf' => ['application/pdf', ['application/pdf']],
+    'docx' => ['application/vnd.openxmlformats-officedocument.wordprocessingml.document', ['application/vnd.openxmlformats-officedocument.wordprocessingml.document', 'application/zip', 'application/octet-stream']],
+    'xlsx' => ['application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', ['application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', 'application/zip', 'application/octet-stream']],
+];
+const BUZON_FOTO_MAX_BYTES = 10 * 1024 * 1024;
 /** Segundos minimos entre dos envios desde la misma sesion (freno basico contra spam). */
 const BUZON_ESPERA_SEGUNDOS = 30;
 /** Limites persistentes del buzon publico (no dependen de la cookie de sesion). */
@@ -1514,13 +1704,24 @@ function validar_idea(array $post): array
     }
     $areaOtra = $area === 'Otra' ? mb_substr(trim((string) ($post['area_otra'] ?? '')), 0, 80, 'UTF-8') : '';
 
-    $textos = [];
-    foreach (['situacion' => 800, 'propuesta' => 800, 'beneficio' => 500] as $campo => $max) {
-        $valor = buzon_texto($campo);
-        if (mb_strlen($valor, 'UTF-8') < 5) {
-            throw new RuntimeException('Completa las preguntas 2, 3 y 4 antes de enviar tu idea.');
+    $situacion = buzon_texto('situacion');
+    if (mb_strlen($situacion, 'UTF-8') < 5) {
+        throw new RuntimeException('Cuéntanos brevemente qué situación o problema has identificado (pregunta 2).');
+    }
+    $textos = ['situacion' => mb_substr($situacion, 0, 800, 'UTF-8'), 'propuesta' => '', 'beneficio' => ''];
+
+    $tienePropuesta = (string) ($post['tiene_propuesta'] ?? '');
+    if (!in_array($tienePropuesta, ['si', 'no'], true)) {
+        throw new RuntimeException('Indica si tienes una propuesta para corregirlo (pregunta 3).');
+    }
+    if ($tienePropuesta === 'si') {
+        foreach (['propuesta' => 800, 'beneficio' => 500] as $campo => $max) {
+            $valor = buzon_texto($campo);
+            if (mb_strlen($valor, 'UTF-8') < 5) {
+                throw new RuntimeException('Completa tu propuesta y su beneficio (preguntas 4 y 5), o marca "No" en la pregunta 3.');
+            }
+            $textos[$campo] = mb_substr($valor, 0, $max, 'UTF-8');
         }
-        $textos[$campo] = mb_substr($valor, 0, $max, 'UTF-8');
     }
 
     $anonimo = !empty($post['anonimo']);
@@ -1534,6 +1735,7 @@ function validar_idea(array $post): array
         'area' => $area,
         'area_otra' => $areaOtra !== '' ? $areaOtra : null,
         'situacion' => $textos['situacion'],
+        'tiene_propuesta' => $tienePropuesta === 'si' ? 1 : 0,
         'propuesta' => $textos['propuesta'],
         'beneficio' => $textos['beneficio'],
         'anonimo' => $anonimo ? 1 : 0,
@@ -1543,35 +1745,67 @@ function validar_idea(array $post): array
 }
 
 /**
- * Valida y guarda la foto opcional en uploads/ideas/ con nombre aleatorio.
- * Devuelve ['ruta' => ..., 'mime' => ...] o null si no se envio foto.
+ * Valida y guarda el adjunto opcional (foto o documento) en uploads/ideas/ con nombre aleatorio.
+ * Devuelve ['ruta' => ..., 'mime' => ..., 'nombre' => nombre original] o null si no se envio.
  */
 function guardar_foto_idea(?array $file): ?array
 {
     if (!$file || (int) ($file['error'] ?? UPLOAD_ERR_NO_FILE) === UPLOAD_ERR_NO_FILE) {
         return null;
     }
+    $limiteMb = (int) (BUZON_FOTO_MAX_BYTES / 1024 / 1024);
+    if (in_array((int) $file['error'], [UPLOAD_ERR_INI_SIZE, UPLOAD_ERR_FORM_SIZE], true)) {
+        throw new RuntimeException("El archivo debe pesar menos de {$limiteMb} MB.");
+    }
     if ((int) $file['error'] !== UPLOAD_ERR_OK || !is_uploaded_file($file['tmp_name'])) {
-        throw new RuntimeException('No se pudo recibir la foto. Intenta de nuevo o envía tu idea sin foto.');
+        throw new RuntimeException('No se pudo recibir el archivo. Intenta de nuevo o envía tu idea sin adjunto.');
     }
     if ((int) $file['size'] > BUZON_FOTO_MAX_BYTES) {
-        throw new RuntimeException('La foto debe pesar menos de 5 MB.');
+        throw new RuntimeException("El archivo debe pesar menos de {$limiteMb} MB.");
     }
-    $mime = strtolower((string) (new finfo(FILEINFO_MIME_TYPE))->file($file['tmp_name']));
-    if (!isset(BUZON_FOTO_TIPOS[$mime]) || @getimagesize($file['tmp_name']) === false) {
-        throw new RuntimeException('La foto debe ser JPG o PNG.');
+
+    $original = basename(str_replace('\\', '/', (string) ($file['name'] ?? '')));
+    $ext = strtolower(pathinfo($original, PATHINFO_EXTENSION));
+    $detectado = strtolower((string) (new finfo(FILEINFO_MIME_TYPE))->file($file['tmp_name']));
+    $tipo = BUZON_ADJUNTO_TIPOS[$ext] ?? null;
+    if (!$tipo || !in_array($detectado, $tipo[1], true)) {
+        throw new RuntimeException('El adjunto debe ser una foto (JPG o PNG) o un documento PDF, Word (.docx) o Excel (.xlsx).');
+    }
+    $mime = $tipo[0];
+    if (str_starts_with($mime, 'image/') && @getimagesize($file['tmp_name']) === false) {
+        throw new RuntimeException('La foto está dañada o no es una imagen válida.');
     }
 
     $dir = __DIR__ . '/../uploads/ideas';
     if (!is_dir($dir) && !mkdir($dir, 0775, true) && !is_dir($dir)) {
-        throw new RuntimeException('No se pudo guardar la foto. Intenta de nuevo o envía tu idea sin foto.');
+        throw new RuntimeException('No se pudo guardar el archivo. Intenta de nuevo o envía tu idea sin adjunto.');
     }
-    $nombre = 'idea_' . bin2hex(random_bytes(16)) . '.' . BUZON_FOTO_TIPOS[$mime];
+    $nombre = 'idea_' . bin2hex(random_bytes(16)) . '.' . ($ext === 'jpeg' ? 'jpg' : $ext);
     if (!move_uploaded_file($file['tmp_name'], $dir . '/' . $nombre)) {
-        throw new RuntimeException('No se pudo guardar la foto. Intenta de nuevo o envía tu idea sin foto.');
+        throw new RuntimeException('No se pudo guardar el archivo. Intenta de nuevo o envía tu idea sin adjunto.');
     }
 
-    return ['ruta' => 'uploads/ideas/' . $nombre, 'mime' => $mime];
+    return ['ruta' => 'uploads/ideas/' . $nombre, 'mime' => $mime, 'nombre' => mb_substr($original, 0, 160, 'UTF-8')];
+}
+
+/** Adjunto de una idea para mostrarlo: null si no tiene; si no, [es_imagen, nombre, icono]. */
+function idea_adjunto(array $idea): ?array
+{
+    if (empty($idea['foto_ruta'])) {
+        return null;
+    }
+    $mime = (string) $idea['foto_mime'];
+    $esImagen = isset(BUZON_FOTO_TIPOS[$mime]);
+    $icono = match (true) {
+        $esImagen => 'ti-photo',
+        $mime === 'application/pdf' => 'ti-file-type-pdf',
+        str_contains($mime, 'spreadsheet') => 'ti-file-spreadsheet',
+        str_contains($mime, 'wordprocessing') => 'ti-file-text',
+        default => 'ti-file',
+    };
+    $nombre = trim((string) ($idea['foto_nombre'] ?? '')) ?: ($esImagen ? 'Foto adjunta' : 'Documento adjunto');
+
+    return [$esImagen, $nombre, $icono];
 }
 
 /**

@@ -109,6 +109,22 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             exit;
         }
 
+        if ($action === 'eliminar_solicitud' || $action === 'eliminar_idea') {
+            if (!can_delete_records($user)) {
+                throw new RuntimeException('Solo un administrador puede eliminar registros.');
+            }
+            $recordId = (int) ($_POST['id'] ?? 0);
+            if ($action === 'eliminar_solicitud') {
+                $codigoEliminado = eliminar_solicitud($pdo, $recordId);
+                $vuelta = in_array($_POST['volver'] ?? '', ['mis', 'recibidas', 'asignadas', 'panel'], true) ? $_POST['volver'] : 'recibidas';
+                header('Location: index.php?view=' . $vuelta . '&message=' . urlencode("Solicitud {$codigoEliminado} eliminada con su historial y adjuntos."));
+            } else {
+                eliminar_idea($pdo, $recordId);
+                header('Location: index.php?view=buzon&message=' . urlencode("Idea #{$recordId} eliminada con su análisis e historial."));
+            }
+            exit;
+        }
+
         if ($action === 'guardar_config_correo') {
             if (!can_manage_mail_settings($user)) {
                 throw new RuntimeException('No tienes permiso para modificar la configuracion de correos.');
@@ -142,16 +158,15 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 throw new RuntimeException('Escribe un correo valido para la prueba.');
             }
 
-            $sample = mail_sample_request();
-            [$subject, $html] = ($_POST['plantilla'] ?? '') === 'avance'
-                ? mail_request_progress($sample, (string) $user['nombre'], 'proceso', 'Comentario de ejemplo del seguimiento.')
-                : mail_new_request($sample, (string) $user['nombre']);
-            $mailError = send_request_mail($pdo, 'prueba', (string) $sample['codigo'], $testEmail, (string) $user['nombre'], '[Prueba] ' . $subject, $html);
+            $catalog = mail_template_catalog($user);
+            $templateKey = (string) ($_POST['plantilla'] ?? 'nueva');
+            [, , , , [$subject, $html]] = $catalog[$templateKey] ?? $catalog['nueva'];
+            $mailError = send_request_mail($pdo, 'prueba', '', $testEmail, (string) $user['nombre'], '[Prueba] ' . $subject, $html);
             if ($mailError !== '') {
                 throw new RuntimeException('No se pudo enviar el correo de prueba: ' . $mailError);
             }
 
-            header('Location: index.php?view=correos&message=' . urlencode("Correo de prueba enviado a {$testEmail}. Revisa tu bandeja (y la carpeta de spam)."));
+            header('Location: index.php?view=correos&plantilla=' . urlencode($templateKey) . '&message=' . urlencode("Correo de prueba enviado a {$testEmail}. Revisa tu bandeja (y la carpeta de spam)."));
             exit;
         }
 
@@ -541,24 +556,103 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             }
 
             // Sin acceso al modulo: se le da con el rol de colaborador. Con acceso, conserva su rol.
-            $roleStmt = $menuPdo->prepare(
-                'SELECT rol_id FROM usuario_modulo WHERE usuario_id = ? AND modulo_id IN (' . implode(',', array_fill(0, count($moduleIds), '?')) . ') LIMIT 1'
-            );
-            $roleStmt->execute(array_merge([$targetId], $moduleIds));
-            $currentRole = $roleStmt->fetch();
-            if (!$currentRole || empty($currentRole['rol_id'])) {
-                $colaboradorRoleId = colaborador_role_id($menuPdo);
-                if ($colaboradorRoleId === null) {
-                    throw new RuntimeException('No hay un rol de colaborador con permisos de Solicitudes internas. Pide al administrador que lo cree.');
-                }
-                require_once __DIR__ . '/../login/config/roles_modulo.php';
-                foreach ($moduleIds as $moduloId) {
-                    cengi_rm_asignar($menuPdo, $targetId, $moduloId, $colaboradorRoleId);
-                }
-            }
-            save_user_program($pdo, $targetId, $ownProgramId);
+            team_add_member($pdo, $menuPdo, $moduleIds, $targetId, $ownProgramId);
 
             header('Location: index.php?view=equipo&message=' . urlencode($target['nombre'] . ' ahora forma parte de ' . ($user['programa'] ?? 'tu programa') . ': ya puedes asignarle solicitudes y tareas.'));
+            exit;
+        }
+
+        // Altas de personal: el jefe pide la cuenta; el administrador la crea o la descarta.
+        if (in_array($action, ['solicitar_alta_personal', 'cancelar_alta_personal', 'descartar_alta_personal'], true)) {
+            if (!altas_disponibles($pdo)) {
+                throw new RuntimeException('Las altas de personal aun no estan disponibles: falta actualizar la base de datos.');
+            }
+
+            if ($action === 'solicitar_alta_personal') {
+                if (!can_manage_own_team($user)) {
+                    throw new RuntimeException('Solo el jefe de programa pide altas para su programa.');
+                }
+                $ownProgramId = (int) $user['programa_id'];
+                $nombreAlta = trim((string) ($_POST['nombre'] ?? ''));
+                $correoAlta = mb_strtolower(trim((string) ($_POST['correo'] ?? '')), 'UTF-8');
+                $cargoAlta = trim((string) ($_POST['cargo'] ?? ''));
+                $notaAlta = trim((string) ($_POST['nota'] ?? ''));
+                if ($nombreAlta === '' || !filter_var($correoAlta, FILTER_VALIDATE_EMAIL)) {
+                    throw new RuntimeException('Escribe el nombre completo y un correo valido de la persona.');
+                }
+
+                // Si ya tiene cuenta no hace falta esperar al administrador.
+                $cuentaStmt = $menuPdo->prepare('SELECT id, nombre, COALESCE(es_superadmin, 0) AS es_superadmin FROM usuarios WHERE LOWER(correo) = ? LIMIT 1');
+                $cuentaStmt->execute([$correoAlta]);
+                if ($cuenta = $cuentaStmt->fetch()) {
+                    $programaCuentaStmt = $pdo->prepare('SELECT p.id, p.nombre FROM usuario_programa up INNER JOIN programas p ON p.id = up.programa_id WHERE up.usuario_id = ?');
+                    $programaCuentaStmt->execute([(int) $cuenta['id']]);
+                    $programaCuenta = $programaCuentaStmt->fetch();
+                    if ((int) $cuenta['es_superadmin'] === 1) {
+                        throw new RuntimeException($cuenta['nombre'] . ' es superadmin: no se agrega a un programa desde aqui.');
+                    }
+                    if ($programaCuenta && (int) $programaCuenta['id'] === $ownProgramId) {
+                        throw new RuntimeException($cuenta['nombre'] . ' ya forma parte de tu programa.');
+                    }
+                    if ($programaCuenta) {
+                        throw new RuntimeException($cuenta['nombre'] . ' ya tiene cuenta y pertenece a ' . $programaCuenta['nombre'] . '. Pide al administrador que lo cambie desde Usuarios.');
+                    }
+                    team_add_member($pdo, $menuPdo, $moduleIds, (int) $cuenta['id'], $ownProgramId);
+                    header('Location: index.php?view=equipo&message=' . urlencode($cuenta['nombre'] . ' ya tenia cuenta: quedo agregado a tu programa.'));
+                    exit;
+                }
+
+                $dupStmt = $pdo->prepare("SELECT COUNT(*) FROM altas_personal WHERE LOWER(correo) = ? AND estado = 'pendiente'");
+                $dupStmt->execute([$correoAlta]);
+                if ((int) $dupStmt->fetchColumn() > 0) {
+                    throw new RuntimeException('Ya hay un alta pendiente para ese correo. El administrador la esta atendiendo.');
+                }
+
+                $pdo->prepare(
+                    'INSERT INTO altas_personal (programa_id, nombre, correo, cargo, nota, solicitado_por) VALUES (?, ?, ?, ?, ?, ?)'
+                )->execute([
+                    $ownProgramId,
+                    mb_substr($nombreAlta, 0, 150, 'UTF-8'),
+                    mb_substr($correoAlta, 0, 190, 'UTF-8'),
+                    $cargoAlta !== '' ? mb_substr($cargoAlta, 0, 150, 'UTF-8') : null,
+                    $notaAlta !== '' ? mb_substr($notaAlta, 0, 500, 'UTF-8') : null,
+                    (int) $user['id'],
+                ]);
+                notify_alta_solicitada($pdo, $menuPdo, $user, [
+                    'nombre' => $nombreAlta, 'correo' => $correoAlta, 'cargo' => $cargoAlta, 'nota' => $notaAlta,
+                    'programa' => (string) ($user['programa'] ?? ''),
+                ]);
+
+                header('Location: index.php?view=equipo&message=' . urlencode("Alta de {$nombreAlta} enviada al administrador. Cuando cree la cuenta, quedara en tu programa automaticamente."));
+                exit;
+            }
+
+            $altaId = (int) ($_POST['alta_id'] ?? 0);
+            $altaStmt = $pdo->prepare("SELECT * FROM altas_personal WHERE id = ? AND estado = 'pendiente'");
+            $altaStmt->execute([$altaId]);
+            $alta = $altaStmt->fetch();
+            if (!$alta) {
+                throw new RuntimeException('Esa alta ya no esta pendiente.');
+            }
+
+            if ($action === 'cancelar_alta_personal') {
+                if (!can_manage_own_team($user) || (int) $alta['programa_id'] !== (int) $user['programa_id']) {
+                    throw new RuntimeException('Solo el jefe del programa puede cancelar esta alta.');
+                }
+                $pdo->prepare("UPDATE altas_personal SET estado = 'cancelada', resuelto_por = ?, resuelto_en = NOW() WHERE id = ?")
+                    ->execute([(int) $user['id'], $altaId]);
+                header('Location: index.php?view=equipo&message=' . urlencode('Alta cancelada.'));
+                exit;
+            }
+
+            if (!can_manage_users($user)) {
+                throw new RuntimeException('Solo el administrador de usuarios descarta altas.');
+            }
+            $motivoAlta = trim((string) ($_POST['motivo'] ?? ''));
+            $pdo->prepare("UPDATE altas_personal SET estado = 'descartada', resuelto_por = ?, resuelto_en = NOW(), motivo = ? WHERE id = ?")
+                ->execute([(int) $user['id'], $motivoAlta !== '' ? mb_substr($motivoAlta, 0, 500, 'UTF-8') : null, $altaId]);
+            notify_alta_resuelta($pdo, $menuPdo, $alta, 'descartada', (string) $user['nombre'], $motivoAlta);
+            header('Location: index.php?view=usuarios&message=' . urlencode('Alta de ' . $alta['nombre'] . ' descartada.'));
             exit;
         }
 
@@ -937,14 +1031,12 @@ if ($view === 'panel') {
 $mailSettings = [];
 $mailLog = [];
 $mailPreviews = [];
+$mailStats = ['enviados' => 0, 'fallidos' => 0, 'ultimo' => null];
 if ($view === 'correos' && can_manage_mail_settings($user)) {
     $mailSettings = mail_settings($pdo);
-    $mailLog = $pdo->query('SELECT * FROM correo_registro ORDER BY id DESC LIMIT 25')->fetchAll();
-    $sample = mail_sample_request();
-    $mailPreviews = [
-        'nueva' => mail_new_request($sample, 'Jefe del programa destino'),
-        'avance' => mail_request_progress($sample, (string) $user['nombre'], 'proceso', 'Comentario de ejemplo del seguimiento.'),
-    ];
+    $mailLog = $pdo->query('SELECT * FROM correo_registro ORDER BY id DESC LIMIT 50')->fetchAll();
+    $mailStats = mail_log_stats($pdo);
+    $mailPreviews = mail_template_catalog($user);
 }
 
 $programUsage = [];
@@ -1081,6 +1173,18 @@ if ($moduleIds) {
          )"
     )->execute($moduleIds);
 }
+
+// Altas de personal: al abrir Usuarios o Mi equipo, las cuentas ya creadas pasan a su programa.
+$altasCompletadasAhora = [];
+if (in_array($view, ['usuarios', 'equipo'], true) && altas_disponibles($pdo)) {
+    $altasCompletadasAhora = altas_sincronizar($pdo, $menuPdo, $menuDbName, $moduleIds);
+    foreach ($altasCompletadasAhora as $altaHecha) {
+        notify_alta_resuelta($pdo, $menuPdo, $altaHecha, 'completada');
+    }
+}
+$altasPendientesTotal = can_manage_users($user) ? altas_pendientes_count($pdo) : 0;
+$altasAdmin = $view === 'usuarios' && can_manage_users($user) ? altas_listar($pdo, $menuDbName) : [];
+$altasEquipo = $view === 'equipo' && can_manage_own_team($user) ? altas_listar($pdo, $menuDbName, (int) $user['programa_id'], false) : [];
 
 $users = can_view_users($user) ? fetch_module_users($menuPdo, $pdo, $user) : [];
 $assignableRoles = $view === 'usuarios' && can_manage_users($user) ? assignable_module_roles($menuPdo) : [];
@@ -1385,6 +1489,7 @@ $userInitials = $userInitials !== '' ? $userInitials : 'U';
                     <?php if (can_view_users($user)): ?>
                         <a href="index.php?view=usuarios" class="sidebar-nav-item <?= e($active('usuarios')) ?>">
                             <i class="ti ti-users"></i><span>Usuarios</span>
+                            <?php if ($altasPendientesTotal > 0): ?><span class="nav-count" title="Altas de personal pendientes"><?= $altasPendientesTotal ?></span><?php endif; ?>
                         </a>
                     <?php endif; ?>
                     <?php if (can_view_programs($user)): ?>
@@ -1730,7 +1835,7 @@ $userInitials = $userInitials !== '' ? $userInitials : 'U';
                             </div>
                         </div>
                         <?php if (!$teamCandidates): ?>
-                            <p class="form-hint">Todas las personas de la plataforma ya tienen un programa. Si alguien de otro programa debe pasar al tuyo, pidelo al administrador (Usuarios).</p>
+                            <p class="form-hint">Todas las personas con cuenta ya tienen un programa. Si alguien de otro programa debe pasar al tuyo, pidelo al administrador; si aun no tiene cuenta, solicita su alta abajo.</p>
                         <?php else: ?>
                             <form method="post" class="team-add-form"><?= csrf_field() ?>
                                 <input type="hidden" name="action" value="agregar_miembro_equipo">
@@ -1749,6 +1854,65 @@ $userInitials = $userInitials !== '' ? $userInitials : 'U';
                                     <button class="btn-primary" type="submit" id="agregar_usuario_submit"><i class="ti ti-user-plus"></i>Agregar a <?= e($user['programa'] ?? 'mi programa') ?></button>
                                 </div>
                             </form>
+                        <?php endif; ?>
+
+                        <?php if (altas_disponibles($pdo)): ?>
+                            <?php $oldAlta = $error !== '' && ($_POST['action'] ?? '') === 'solicitar_alta_personal' ? $_POST : []; ?>
+                            <details class="alta-request"<?= $oldAlta ? ' open' : '' ?>>
+                                <summary><i class="ti ti-user-question"></i>¿La persona no aparece? <span>Solicitar alta de una cuenta nueva</span></summary>
+                                <p class="form-hint">Solo el administrador crea cuentas en la plataforma. Envia los datos: cuando cree la cuenta con ese correo, la persona quedara en <b><?= e($user['programa'] ?? 'tu programa') ?></b> como colaborador y te avisaremos.</p>
+                                <form method="post" class="alta-form"><?= csrf_field() ?>
+                                    <input type="hidden" name="action" value="solicitar_alta_personal">
+                                    <div class="nr-grid-2">
+                                        <div class="form-group">
+                                            <label class="form-label" for="alta_nombre">Nombre completo <span class="req">*</span></label>
+                                            <input class="form-control" id="alta_nombre" name="nombre" maxlength="150" required value="<?= e((string) ($oldAlta['nombre'] ?? '')) ?>">
+                                        </div>
+                                        <div class="form-group">
+                                            <label class="form-label" for="alta_correo">Correo institucional <span class="req">*</span></label>
+                                            <input class="form-control" type="email" id="alta_correo" name="correo" maxlength="190" required placeholder="nombre@cengicana.org" value="<?= e((string) ($oldAlta['correo'] ?? '')) ?>">
+                                        </div>
+                                        <div class="form-group">
+                                            <label class="form-label" for="alta_cargo">Cargo <small>(opcional)</small></label>
+                                            <input class="form-control" id="alta_cargo" name="cargo" maxlength="150" value="<?= e((string) ($oldAlta['cargo'] ?? '')) ?>">
+                                        </div>
+                                        <div class="form-group">
+                                            <label class="form-label" for="alta_nota">Nota para el administrador <small>(opcional)</small></label>
+                                            <input class="form-control" id="alta_nota" name="nota" maxlength="500" placeholder="Ej.: ingresa el lunes como tecnico de campo" value="<?= e((string) ($oldAlta['nota'] ?? '')) ?>">
+                                        </div>
+                                    </div>
+                                    <div class="actions">
+                                        <button class="btn-primary" type="submit"><i class="ti ti-send"></i>Enviar al administrador</button>
+                                    </div>
+                                </form>
+                            </details>
+                        <?php endif; ?>
+
+                        <?php if ($altasEquipo): ?>
+                            <?php $estadosAlta = ['pendiente' => ['Esperando cuenta', 'ti-hourglass'], 'completada' => ['En tu equipo', 'ti-circle-check'], 'descartada' => ['Descartada', 'ti-circle-x'], 'cancelada' => ['Cancelada', 'ti-ban']]; ?>
+                            <div class="alta-mine">
+                                <div class="detail-label">Altas solicitadas</div>
+                                <ul class="altas-list is-compact">
+                                    <?php foreach (array_slice($altasEquipo, 0, 8) as $alta): ?>
+                                        <?php [$estadoTexto, $estadoIcono] = $estadosAlta[$alta['estado']] ?? [$alta['estado'], 'ti-point']; ?>
+                                        <li class="alta-item is-<?= e($alta['estado']) ?>">
+                                            <div class="alta-info">
+                                                <strong><?= e($alta['nombre']) ?></strong>
+                                                <span><?= e($alta['correo']) ?> · <?= e(date('d/m/Y', strtotime((string) $alta['solicitado_en']))) ?></span>
+                                                <?php if ($alta['estado'] === 'descartada' && $alta['motivo']): ?><span class="alta-note">Motivo: <?= e($alta['motivo']) ?></span><?php endif; ?>
+                                            </div>
+                                            <span class="alta-status is-<?= e($alta['estado']) ?>"><i class="ti <?= e($estadoIcono) ?>"></i><?= e($estadoTexto) ?></span>
+                                            <?php if ($alta['estado'] === 'pendiente'): ?>
+                                                <form method="post" onsubmit="return confirm('¿Cancelar el alta de <?= e(addslashes((string) $alta['nombre'])) ?>?');"><?= csrf_field() ?>
+                                                    <input type="hidden" name="action" value="cancelar_alta_personal">
+                                                    <input type="hidden" name="alta_id" value="<?= (int) $alta['id'] ?>">
+                                                    <button type="submit" class="icon-action is-danger" title="Cancelar alta" aria-label="Cancelar alta"><i class="ti ti-x"></i></button>
+                                                </form>
+                                            <?php endif; ?>
+                                        </li>
+                                    <?php endforeach; ?>
+                                </ul>
+                            </div>
                         <?php endif; ?>
                     </section>
 
@@ -1810,54 +1974,135 @@ $userInitials = $userInitials !== '' ? $userInitials : 'U';
             <?php if (!can_view_users($user)): ?>
                 <div class="alert error">No tienes permiso para ver usuarios.</div>
             <?php else: ?>
+                <?php $directionProgramId = find_program_id_by_name($programs, DIRECTOR_PROGRAM_NAME); ?>
                 <div class="section-header">
                     <div>
                         <div class="section-title">Usuarios del modulo</div>
-                        <div class="section-sub">Asigna a cada usuario su programa y su rol para Solicitudes internas.</div>
+                        <div class="section-sub">Quien entra a Solicitudes internas, a que programa pertenece y que puede hacer.</div>
                     </div>
                 </div>
 
-                <section class="roles-legend" aria-label="Roles del modulo">
-                    <div class="role-card role-card-superadmin">
-                        <span class="role-badge role-superadmin"><i class="ti ti-shield-star"></i>Superadmin</span>
-                        <p>Ve y gestiona todas las solicitudes, usuarios y programas.</p>
-                    </div>
-                    <div class="role-card role-card-jefe">
-                        <span class="role-badge role-jefe"><i class="ti ti-user-star"></i>Jefe de programa</span>
-                        <p>Gestiona las solicitudes que otros programas envian a <strong>su programa</strong> y ve las que el mismo envia. No ve nada mas.</p>
-                    </div>
-                    <div class="role-card role-card-director">
-                        <span class="role-badge role-director"><i class="ti ti-building-community"></i>Director</span>
-                        <p>Ve todas las solicitudes entre programas en <strong>solo lectura</strong>; solo cambia el estado de las dirigidas a Direccion.</p>
-                    </div>
-                    <div class="role-card role-card-colaborador">
-                        <span class="role-badge role-colaborador"><i class="ti ti-user"></i>Colaborador de programa</span>
-                        <p>Crea solicitudes desde su programa y solo ve el seguimiento de las suyas.</p>
-                    </div>
-                </section>
-                <p class="roles-note">
-                    <i class="ti ti-info-circle"></i>
-                    Los roles son de la plataforma: el rol asignado aplica en todos los modulos del usuario.
-                    <?php if (is_superadmin($user)): ?>
-                        Puedes ajustar sus permisos o crear otros en <a href="../login/roles/roles.php">Gestion de roles</a>.
-                    <?php endif; ?>
-                </p>
+                <?php if (can_manage_users($user)): ?>
+                    <ol class="users-steps" aria-label="Como dar acceso a una persona">
+                        <li>
+                            <span class="users-step-num">1</span>
+                            <div>
+                                <strong>La persona existe en la plataforma</strong>
+                                <span>Si aun no tiene cuenta, <a href="../login/usuarios/crear_usuario.php?scope=solicitudes">creala aqui</a>. Despues vuelve a esta pantalla.</span>
+                            </div>
+                        </li>
+                        <li>
+                            <span class="users-step-num">2</span>
+                            <div>
+                                <strong>Agregala al modulo con su programa y rol</strong>
+                                <span>El programa decide de donde salen sus solicitudes y a quien se le pueden delegar.</span>
+                            </div>
+                        </li>
+                        <li>
+                            <span class="users-step-num">3</span>
+                            <div>
+                                <strong>Ajusta en la tabla cuando cambie algo</strong>
+                                <span>Cambia programa o rol en su fila y pulsa <b>Guardar</b> en esa misma fila.</span>
+                            </div>
+                        </li>
+                    </ol>
+                <?php endif; ?>
+
+                <?php if ($altasAdmin): ?>
+                    <section class="altas-panel" aria-label="Altas de personal pendientes">
+                        <div class="altas-panel-head">
+                            <div>
+                                <strong><i class="ti ti-user-plus"></i>Altas de personal pendientes <span class="count-pill"><?= count($altasAdmin) ?></span></strong>
+                                <span>Los jefes pidieron estas cuentas para su equipo. Al crear la cuenta con ese correo, la persona queda sola en el programa como colaborador.</span>
+                            </div>
+                        </div>
+                        <ul class="altas-list">
+                            <?php foreach ($altasAdmin as $alta): ?>
+                                <?php
+                                $cuentaOtroPrograma = (int) ($alta['cuenta_id'] ?? 0) > 0 && (int) ($alta['cuenta_programa_id'] ?? 0) > 0 && (int) $alta['cuenta_programa_id'] !== (int) $alta['programa_id'];
+                                $crearUrl = '../login/usuarios/crear_usuario.php?' . http_build_query(['scope' => 'solicitudes', 'nombre' => $alta['nombre'], 'correo' => $alta['correo']]);
+                                ?>
+                                <li class="alta-item">
+                                    <span class="user-avatar"><?= e(mb_strtoupper(mb_substr((string) $alta['nombre'], 0, 1, 'UTF-8'), 'UTF-8')) ?></span>
+                                    <div class="alta-info">
+                                        <strong><?= e($alta['nombre']) ?></strong>
+                                        <span><?= e($alta['correo']) ?><?= $alta['cargo'] ? ' · ' . e($alta['cargo']) : '' ?></span>
+                                        <span class="alta-meta"><i class="ti ti-sitemap"></i><?= e($alta['programa']) ?> · pedida por <?= e($alta['solicitante'] ?? 'un jefe') ?> el <?= e(date('d/m/Y', strtotime((string) $alta['solicitado_en']))) ?></span>
+                                        <?php if ($alta['nota']): ?><span class="alta-note">“<?= e($alta['nota']) ?>”</span><?php endif; ?>
+                                        <?php if ($cuentaOtroPrograma): ?><span class="role-warning"><i class="ti ti-alert-triangle"></i>Ya tiene cuenta y esta en <?= e($alta['cuenta_programa']) ?>: cambialo de programa en la tabla o descarta el alta.</span><?php endif; ?>
+                                    </div>
+                                    <div class="alta-actions">
+                                        <?php if (!$cuentaOtroPrograma): ?>
+                                            <a class="btn-primary btn-sm" href="<?= e($crearUrl) ?>"><i class="ti ti-user-plus"></i>Crear cuenta</a>
+                                        <?php endif; ?>
+                                        <form method="post" onsubmit="var m = prompt('Motivo para descartar (se le enviara al jefe, opcional):', ''); if (m === null) return false; this.motivo.value = m;"><?= csrf_field() ?>
+                                            <input type="hidden" name="action" value="descartar_alta_personal">
+                                            <input type="hidden" name="alta_id" value="<?= (int) $alta['id'] ?>">
+                                            <input type="hidden" name="motivo" value="">
+                                            <button type="submit" class="btn-outline btn-sm">Descartar</button>
+                                        </form>
+                                    </div>
+                                </li>
+                            <?php endforeach; ?>
+                        </ul>
+                    </section>
+                <?php endif; ?>
+
+                <details class="roles-help">
+                    <summary><i class="ti ti-help-circle"></i>¿Que puede hacer cada rol? <span>Ver descripcion de los roles</span></summary>
+                    <section class="roles-legend" aria-label="Roles del modulo">
+                        <div class="role-card role-card-colaborador">
+                            <span class="role-badge role-colaborador"><i class="ti ti-user"></i>Colaborador (equipo del programa)</span>
+                            <p>Es el personal de apoyo del programa. Crea solicitudes desde su programa y atiende las que su jefe le delega: las ve en <b>Asignadas a mi</b> con sus tareas.</p>
+                            <p class="role-card-req"><i class="ti ti-checklist"></i>Necesita: un programa</p>
+                        </div>
+                        <div class="role-card role-card-jefe">
+                            <span class="role-badge role-jefe"><i class="ti ti-user-star"></i>Jefe de programa</span>
+                            <p>Recibe y gestiona las solicitudes que otros programas envian a <strong>su programa</strong>, las delega a su equipo y arma su personal en <b>Mi equipo</b>.</p>
+                            <p class="role-card-req"><i class="ti ti-checklist"></i>Necesita: el programa que dirige</p>
+                        </div>
+                        <div class="role-card role-card-director">
+                            <span class="role-badge role-director"><i class="ti ti-building-community"></i>Director</span>
+                            <p>Ve todas las solicitudes entre programas en <strong>solo lectura</strong>; solo cambia el estado de las dirigidas a <?= e(DIRECTOR_PROGRAM_NAME) ?>.</p>
+                            <p class="role-card-req"><i class="ti ti-checklist"></i>Necesita: el programa <?= e(DIRECTOR_PROGRAM_NAME) ?></p>
+                        </div>
+                        <div class="role-card role-card-superadmin">
+                            <span class="role-badge role-superadmin"><i class="ti ti-shield-star"></i>Superadmin</span>
+                            <p>Ve y gestiona todas las solicitudes, usuarios y programas. Se asigna solo desde la plataforma.</p>
+                        </div>
+                    </section>
+                    <p class="roles-note">
+                        <i class="ti ti-arrows-split"></i>
+                        <b>Responsable</b> y <b>Apoyo</b> no son roles: el jefe los elige en cada solicitud al delegarla. El responsable da el seguimiento; el apoyo aporta comentarios y documentos.
+                    </p>
+                    <p class="roles-note">
+                        <i class="ti ti-info-circle"></i>
+                        El rol que eliges aqui solo cambia su acceso a Solicitudes internas; sus roles en otros modulos no se tocan.
+                        <?php if (is_superadmin($user)): ?>
+                            Puedes ajustar los permisos de cada rol en <a href="../login/roles/roles.php">Gestion de roles</a>.
+                        <?php endif; ?>
+                    </p>
+                </details>
 
                 <?php if (can_manage_users($user) && !$availableUsers): ?>
                     <div class="users-empty-add">
                         <span class="users-empty-add-icon"><i class="ti ti-user-check"></i></span>
                         <div class="users-empty-add-copy">
                             <strong>Todos los usuarios de la plataforma ya estan en este modulo</strong>
-                            <span>Para agregar a otra persona, primero creala en la plataforma; despues aparecera aqui para asignarle el modulo y su programa.</span>
+                            <span>Para agregar a otra persona, primero creala en la plataforma; despues aparecera aqui para asignarle su programa y su rol. Para cambiar a alguien que ya esta, usa la tabla de abajo.</span>
                         </div>
                         <a class="btn-primary" href="../login/usuarios/crear_usuario.php?scope=solicitudes"><i class="ti ti-user-plus"></i>Crear usuario nuevo</a>
                     </div>
                 <?php elseif (can_manage_users($user)): ?>
-                    <form class="form-card" method="post"><?= csrf_field() ?>
+                    <form class="form-card add-user-card" method="post" id="agregar_usuario_form" data-direction-program="<?= (int) $directionProgramId ?>"><?= csrf_field() ?>
                         <input type="hidden" name="action" value="agregar_usuario_modulo">
-                        <div class="form-grid">
+                        <div class="add-user-head">
+                            <strong><i class="ti ti-user-plus"></i>Agregar una persona al modulo</strong>
+                            <span><?= count($availableUsers) ?> persona<?= count($availableUsers) === 1 ? '' : 's' ?> de la plataforma aun no tiene<?= count($availableUsers) === 1 ? '' : 'n' ?> acceso.</span>
+                        </div>
+                        <div class="add-user-grid">
                             <div class="form-group user-search">
-                                <label class="form-label" for="agregar_usuario_buscar">Usuario existente en la plataforma <span class="req">*</span></label>
+                                <label class="form-label" for="agregar_usuario_buscar"><span class="field-step">1</span>Persona <span class="req">*</span></label>
                                 <input
                                     type="text"
                                     class="form-control"
@@ -1871,35 +2116,32 @@ $userInitials = $userInitials !== '' ? $userInitials : 'U';
                                 >
                                 <input type="hidden" id="agregar_usuario_id" name="usuario_id" required>
                                 <div class="user-search-results" id="agregar_usuario_resultados" hidden></div>
-                                <div class="form-hint" id="agregar_usuario_hint">Escribe y selecciona un usuario de la lista (flechas + Enter tambien funcionan).</div>
+                                <div class="form-hint" id="agregar_usuario_hint">Escribe y elige de la lista. ¿No aparece? <a href="../login/usuarios/crear_usuario.php?scope=solicitudes">Crear usuario nuevo</a>.</div>
                             </div>
                             <div class="form-group">
-                                <label class="form-label" for="agregar_usuario_programa">Programa asignado</label>
+                                <label class="form-label" for="agregar_usuario_rol"><span class="field-step">2</span>Rol <?php if ($assignableRoles): ?><span class="req">*</span><?php endif; ?></label>
+                                <select class="form-control" id="agregar_usuario_rol" name="rol_id" <?= $assignableRoles ? 'required' : '' ?>>
+                                    <option value=""><?= $assignableRoles ? 'Elige que podra hacer...' : 'Mantener su rol actual' ?></option>
+                                    <?php foreach ($assignableRoles as $roleId => $roleInfo): ?>
+                                        <option value="<?= (int) $roleId ?>" data-kind="<?= e($roleInfo['modulo']) ?>"><?= e($roleInfo['nombre']) ?></option>
+                                    <?php endforeach; ?>
+                                </select>
+                                <div class="form-hint" data-role-hint>Colaborador crea solicitudes; jefe gestiona las que llegan a su programa.</div>
+                            </div>
+                            <div class="form-group">
+                                <label class="form-label" for="agregar_usuario_programa"><span class="field-step">3</span>Programa</label>
                                 <select class="form-control" id="agregar_usuario_programa" name="programa_id">
                                     <option value="">Sin programa</option>
                                     <?php foreach ($programs as $program): ?>
                                         <option value="<?= (int) $program['id'] ?>"><?= e($program['nombre']) ?></option>
                                     <?php endforeach; ?>
                                 </select>
-                                <div class="form-hint">Necesario para crear solicitudes y para ser jefe de programa.</div>
-                            </div>
-                            <div class="form-group">
-                                <label class="form-label" for="agregar_usuario_rol">Rol</label>
-                                <select class="form-control" id="agregar_usuario_rol" name="rol_id">
-                                    <option value="">Mantener su rol actual</option>
-                                    <?php foreach ($assignableRoles as $roleId => $roleInfo): ?>
-                                        <option value="<?= (int) $roleId ?>"><?= e($roleInfo['nombre']) ?></option>
-                                    <?php endforeach; ?>
-                                </select>
-                                <div class="form-hint">El jefe de programa gestiona las solicitudes que recibe su programa.</div>
+                                <div class="form-hint" data-program-hint>Sin programa no puede crear solicitudes ni recibir delegaciones.</div>
                             </div>
                         </div>
-                        <div class="actions">
+                        <div class="add-user-foot">
+                            <p class="add-user-summary" data-add-summary aria-live="polite">Elige la persona, su rol y su programa.</p>
                             <button class="btn-primary" type="submit" id="agregar_usuario_submit"><i class="ti ti-user-plus"></i>Agregar al modulo</button>
-                        </div>
-                        <div class="form-hint" style="margin-top:10px;">
-                            ¿La persona todavia no existe en la plataforma?
-                            <a href="../login/usuarios/crear_usuario.php?scope=solicitudes">Crear usuario nuevo</a>.
                         </div>
                     </form>
                 <?php endif; ?>
@@ -1954,8 +2196,29 @@ $userInitials = $userInitials !== '' ? $userInitials : 'U';
                     </div>
                 </section>
 
+                <?php
+                // Quien necesita atencion: sin rol en el modulo o sin programa (los superadmin no cuentan).
+                $attentionOf = static function (array $u): string {
+                    $rol = module_role($u);
+                    if ($rol === 'superadmin') return '';
+                    if ($rol === 'ninguno') return 'Sin rol en este modulo: no puede crear ni ver solicitudes';
+                    if (empty($u['programa_id'])) return 'Sin programa: no puede crear solicitudes ni recibir delegaciones';
+                    return '';
+                };
+                $attentionCount = count(array_filter($users, static fn(array $u): bool => $attentionOf($u) !== ''));
+                $userInitialsOf = static function (string $nombre): string {
+                    $out = '';
+                    foreach (array_slice(preg_split('/\s+/', trim($nombre), -1, PREG_SPLIT_NO_EMPTY), 0, 2) as $parte) {
+                        $out .= mb_strtoupper(mb_substr($parte, 0, 1, 'UTF-8'), 'UTF-8');
+                    }
+                    return $out !== '' ? $out : '?';
+                };
+                ?>
                 <div class="users-toolbar">
-                    <input type="search" class="form-control" placeholder="Buscar por nombre o correo..." data-filter-list="#users-table-body" aria-label="Buscar usuario">
+                    <div class="users-search">
+                        <i class="ti ti-search"></i>
+                        <input type="search" class="form-control" placeholder="Buscar por nombre o correo..." data-filter-list="#users-table-body" aria-label="Buscar usuario">
+                    </div>
                     <select class="form-control" data-filter-program="#users-table-body" aria-label="Filtrar por programa">
                         <option value="">Todos los programas (<?= count($users) ?>)</option>
                         <?php foreach ($programs as $program): ?>
@@ -1963,43 +2226,55 @@ $userInitials = $userInitials !== '' ? $userInitials : 'U';
                         <?php endforeach; ?>
                         <option value="0">Sin programa (<?= (int) ($usersPerProgram[0] ?? 0) ?>)</option>
                     </select>
+                    <?php if ($attentionCount > 0): ?>
+                        <button type="button" class="users-attention-toggle" data-filter-attention="#users-table-body" aria-pressed="false">
+                            <i class="ti ti-alert-triangle"></i>Por completar <span><?= $attentionCount ?></span>
+                        </button>
+                    <?php endif; ?>
+                    <span class="users-count" data-filter-count="#users-table-body"><?= count($users) ?> usuario<?= count($users) === 1 ? '' : 's' ?></span>
                 </div>
 
-                <div class="table-card">
+                <div class="table-card users-table-card">
                     <div class="table-wrap">
-                        <table>
+                        <table class="users-table">
                             <thead>
                             <tr>
-                                <th>Nombre</th>
-                                <th>Correo</th>
-                                <th>Ingenio</th>
+                                <th>Persona</th>
                                 <th>Programa</th>
-                                <th>Rol</th>
+                                <th>Rol en Solicitudes</th>
                                 <th>Carga</th>
-                                <?php if (can_manage_users($user)): ?><th>Acciones</th><?php endif; ?>
+                                <?php if (can_manage_users($user)): ?><th class="users-col-actions"><span class="sr-only">Acciones</span></th><?php endif; ?>
                             </tr>
                             </thead>
-                            <tbody id="users-table-body">
+                            <tbody id="users-table-body" data-direction-program="<?= (int) $directionProgramId ?>">
                             <?php if (!$users): ?>
-                                <tr><td colspan="<?= can_manage_users($user) ? 7 : 6 ?>">No hay usuarios para mostrar.</td></tr>
+                                <tr><td colspan="<?= can_manage_users($user) ? 5 : 4 ?>">No hay usuarios para mostrar.</td></tr>
                             <?php endif; ?>
+                            <tr class="users-no-results" data-filter-empty hidden><td colspan="<?= can_manage_users($user) ? 5 : 4 ?>"><i class="ti ti-user-search"></i>Ningun usuario coincide con el filtro.</td></tr>
                             <?php foreach ($users as $userItem): ?>
                                 <?php
                                 $formId = 'usuario-programa-form-' . (int) $userItem['id'];
                                 $itemRole = module_role($userItem);
+                                $attention = $attentionOf($userItem);
+                                $esYo = (int) $userItem['id'] === (int) $user['id'];
                                 ?>
-                                <tr data-filter-text="<?= e(mb_strtolower($userItem['nombre'] . ' ' . $userItem['correo'], 'UTF-8')) ?>" data-program="<?= (int) ($userItem['programa_id'] ?? 0) ?>">
+                                <tr data-filter-text="<?= e(mb_strtolower($userItem['nombre'] . ' ' . $userItem['correo'] . ' ' . ($userItem['ingenio'] ?? ''), 'UTF-8')) ?>" data-program="<?= (int) ($userItem['programa_id'] ?? 0) ?>" data-attention="<?= $attention !== '' ? '1' : '0' ?>" class="<?= $attention !== '' ? 'needs-attention' : '' ?>">
                                     <td>
                                         <?php if (can_manage_users($user)): ?><form id="<?= e($formId) ?>" method="post"><?= csrf_field() ?></form><?php endif; ?>
-                                        <?= e($userItem['nombre']) ?>
+                                        <div class="user-cell">
+                                            <span class="user-avatar role-<?= e($itemRole) ?>"><?= e($userInitialsOf((string) $userItem['nombre'])) ?></span>
+                                            <div class="user-cell-text">
+                                                <strong><?= e($userItem['nombre']) ?><?php if ($esYo): ?> <span class="user-you">Tu</span><?php endif; ?></strong>
+                                                <span class="user-mail"><?= e($userItem['correo']) ?></span>
+                                                <span class="user-org"><i class="ti ti-building-factory-2"></i><?= e($userItem['ingenio'] ?: 'Sin ingenio') ?></span>
+                                            </div>
+                                        </div>
                                     </td>
-                                    <td><?= e($userItem['correo']) ?></td>
-                                    <td><?= e($userItem['ingenio'] ?: 'Sin ingenio') ?></td>
                                     <td>
                                         <?php if (can_manage_users($user)): ?>
                                             <input form="<?= e($formId) ?>" type="hidden" name="action" value="actualizar_programa_usuario">
                                             <input form="<?= e($formId) ?>" type="hidden" name="usuario_id" value="<?= (int) $userItem['id'] ?>">
-                                            <select form="<?= e($formId) ?>" class="form-control table-input user-program-select" name="programa_id" data-original="<?= (int) ($userItem['programa_id'] ?? 0) ?: '' ?>">
+                                            <select form="<?= e($formId) ?>" class="form-control table-input user-program-select<?= empty($userItem['programa_id']) && $itemRole !== 'superadmin' ? ' is-missing' : '' ?>" name="programa_id" data-original="<?= (int) ($userItem['programa_id'] ?? 0) ?: '' ?>">
                                                 <option value="">Sin programa</option>
                                                 <?php foreach ($programs as $program): ?>
                                                     <option value="<?= (int) $program['id'] ?>" <?= (int) ($userItem['programa_id'] ?? 0) === (int) $program['id'] ? 'selected' : '' ?>>
@@ -2013,44 +2288,51 @@ $userInitials = $userInitials !== '' ? $userInitials : 'U';
                                     </td>
                                     <td>
                                         <?php if ($itemRole === 'superadmin' || !can_manage_users($user)): ?>
-                                            <span class="role-badge role-<?= e($itemRole) ?>"><?= e($itemRole === 'superadmin' ? 'Superadmin' : $userItem['nombre_rol']) ?></span>
+                                            <span class="role-badge role-<?= e($itemRole) ?>"><i class="ti ti-<?= $itemRole === 'superadmin' ? 'shield-star' : 'user' ?>"></i><?= e($itemRole === 'superadmin' ? 'Superadmin' : ($userItem['nombre_rol'] ?: 'Sin rol')) ?></span>
+                                            <?php if ($itemRole === 'superadmin'): ?><div class="role-sub">Acceso total al modulo</div><?php endif; ?>
                                         <?php else: ?>
-                                            <?php $currentRoleId = (int) $userItem['rol_id']; ?>
-                                            <select form="<?= e($formId) ?>" class="form-control table-input user-program-select user-role-select" name="rol_id" data-original="<?= isset($assignableRoles[$currentRoleId]) ? $currentRoleId : '' ?>">
-                                                <?php if (!isset($assignableRoles[$currentRoleId])): ?>
-                                                    <option value="" selected><?= e($userItem['nombre_rol']) ?> (sin permisos aqui)</option>
+                                            <?php
+                                            $currentRoleId = (int) $userItem['rol_id'];
+                                            $roleAssignable = isset($assignableRoles[$currentRoleId]);
+                                            // Rol que no se asigna desde aqui pero que si da permisos (p. ej. un rol de plataforma amplio).
+                                            $roleExternal = !$roleAssignable && $itemRole !== 'ninguno';
+                                            ?>
+                                            <select form="<?= e($formId) ?>" class="form-control table-input user-program-select user-role-select<?= $roleAssignable || $roleExternal ? '' : ' is-missing' ?>" name="rol_id" data-original="<?= $roleAssignable ? $currentRoleId : '' ?>" title="<?= $roleExternal ? e('Rol de la plataforma: se cambia en Administracion > Usuarios') : '' ?>">
+                                                <?php if (!$roleAssignable): ?>
+                                                    <option value="" selected><?= $roleExternal ? e($userItem['nombre_rol'] . ' (plataforma)') : 'Asignar rol...' ?></option>
                                                 <?php endif; ?>
                                                 <?php foreach ($assignableRoles as $roleId => $roleInfo): ?>
-                                                    <option value="<?= (int) $roleId ?>" <?= $roleId === $currentRoleId ? 'selected' : '' ?>><?= e($roleInfo['nombre']) ?></option>
+                                                    <option value="<?= (int) $roleId ?>" data-kind="<?= e($roleInfo['modulo']) ?>" <?= $roleId === $currentRoleId ? 'selected' : '' ?>><?= e($roleInfo['nombre']) ?></option>
                                                 <?php endforeach; ?>
                                             </select>
-                                            <?php if ($itemRole === 'ninguno'): ?>
-                                                <div class="role-warning"><i class="ti ti-alert-triangle"></i>No puede crear ni ver solicitudes</div>
+                                            <?php if ($attention !== ''): ?>
+                                                <div class="role-warning"><i class="ti ti-alert-triangle"></i><?= e($attention) ?></div>
                                             <?php endif; ?>
+                                            <?php if ($itemRole === 'ninguno' && $userItem['nombre_rol']): ?>
+                                                <div class="role-sub">Rol en la plataforma: <?= e($userItem['nombre_rol']) ?></div>
+                                            <?php endif; ?>
+                                            <div class="role-warning" data-row-hint hidden></div>
                                         <?php endif; ?>
                                     </td>
                                     <?php $cargaUsuario = $userLoads[(int) $userItem['id']] ?? []; ?>
-                                    <td class="user-load<?= $cargaUsuario ? '' : ' is-empty' ?>"><?= e(staff_load_label($cargaUsuario)) ?></td>
+                                    <td>
+                                        <?php if ($cargaUsuario && ((int) ($cargaUsuario['abiertas'] ?? 0) + (int) ($cargaUsuario['tareas'] ?? 0)) > 0): ?>
+                                            <span class="load-pill" title="Solicitudes abiertas y tareas pendientes asignadas"><i class="ti ti-briefcase"></i><?= e(staff_load_label($cargaUsuario)) ?></span>
+                                        <?php else: ?>
+                                            <span class="load-pill is-empty">Libre</span>
+                                        <?php endif; ?>
+                                    </td>
                                     <?php if (can_manage_users($user)): ?>
-                                        <td>
-                                            <div class="row-actions">
-                                                <button type="button" class="row-actions-toggle" aria-haspopup="menu" aria-expanded="false">
-                                                    Acciones <i class="ti ti-chevron-down"></i>
-                                                </button>
-                                                <div class="row-actions-menu" role="menu" hidden>
-                                                    <button form="<?= e($formId) ?>" class="row-actions-item row-actions-save" type="submit" role="menuitem">
-                                                        <i class="ti ti-device-floppy"></i>Guardar programa y rol
-                                                    </button>
-                                                    <a class="row-actions-item" role="menuitem" href="../login/usuarios/editar_usuario.php?id=<?= (int) $userItem['id'] ?>&scope=solicitudes">
-                                                        <i class="ti ti-pencil"></i>Editar usuario
-                                                    </a>
-                                                    <?php if ($itemRole !== 'superadmin' && (int) $userItem['id'] !== (int) $user['id']): ?>
-                                                        <div class="row-actions-sep" role="separator"></div>
-                                                        <a class="row-actions-item is-danger" role="menuitem" href="../login/usuarios/eliminar_usuario.php?id=<?= (int) $userItem['id'] ?>&scope=solicitudes" onclick="return confirm('Se eliminara este usuario. Continuar?');">
-                                                            <i class="ti ti-trash"></i>Eliminar usuario
-                                                        </a>
-                                                    <?php endif; ?>
+                                        <td class="users-col-actions">
+                                            <div class="users-actions">
+                                                <div class="row-save" data-row-save hidden>
+                                                    <button form="<?= e($formId) ?>" class="btn-row-save" type="submit"><i class="ti ti-device-floppy"></i>Guardar</button>
+                                                    <button type="button" class="btn-row-undo" data-row-undo title="Deshacer el cambio" aria-label="Deshacer el cambio"><i class="ti ti-arrow-back-up"></i></button>
                                                 </div>
+                                                <a class="icon-action" href="../login/usuarios/editar_usuario.php?id=<?= (int) $userItem['id'] ?>&scope=solicitudes" title="Editar datos del usuario" aria-label="Editar a <?= e($userItem['nombre']) ?>"><i class="ti ti-pencil"></i></a>
+                                                <?php if ($itemRole !== 'superadmin' && !$esYo): ?>
+                                                    <a class="icon-action is-danger" href="../login/usuarios/eliminar_usuario.php?id=<?= (int) $userItem['id'] ?>&scope=solicitudes" title="Quitar del modulo o eliminar (pide confirmacion)" aria-label="Quitar a <?= e($userItem['nombre']) ?>"><i class="ti ti-user-minus"></i></a>
+                                                <?php endif; ?>
                                             </div>
                                         </td>
                                     <?php endif; ?>
@@ -2222,24 +2504,34 @@ $userInitials = $userInitials !== '' ? $userInitials : 'U';
                                 </div>
                                 <?= badge_idea_estado($idea['estado']) ?>
                             </header>
-                            <p class="idea-card-preview"><?= e($idea['propuesta']) ?></p>
+                            <?php $cardConPropuesta = (int) ($idea['tiene_propuesta'] ?? 1) === 1; ?>
+                            <p class="idea-card-preview"><?php if (!$cardConPropuesta): ?><span class="idea-tag-reporte" title="Solo reportó la situación, sin propuesta">Solo reporte</span> <?php endif; ?><?= e($cardConPropuesta ? $idea['propuesta'] : $idea['situacion']) ?></p>
                             <details class="idea-card-expand">
-                                <summary>Ver propuesta completa</summary>
+                                <summary><?= $cardConPropuesta ? 'Ver propuesta completa' : 'Ver reporte completo' ?></summary>
                             <dl class="idea-card-body">
                                 <dt>Situacion o problema</dt>
                                 <dd><?= nl2br(e($idea['situacion'])) ?></dd>
-                                <dt>Propuesta de mejora</dt>
-                                <dd><?= nl2br(e($idea['propuesta'])) ?></dd>
-                                <dt>Beneficio esperado</dt>
-                                <dd><?= nl2br(e($idea['beneficio'])) ?></dd>
+                                <?php if ($cardConPropuesta): ?>
+                                    <dt>Propuesta de mejora</dt>
+                                    <dd><?= nl2br(e($idea['propuesta'])) ?></dd>
+                                    <dt>Beneficio esperado</dt>
+                                    <dd><?= nl2br(e($idea['beneficio'])) ?></dd>
+                                <?php else: ?>
+                                    <dt>Propuesta de mejora</dt>
+                                    <dd class="idea-sin-propuesta">Sin propuesta: solo reportó la situación.</dd>
+                                <?php endif; ?>
                             </dl>
                             </details>
                             <?php [$avanceLleno, $avanceTotal] = idea_revision_avance($cardRevision, (string) $idea['responsables'] !== ''); ?>
                             <footer class="idea-card-foot">
-                                <?php if ($idea['foto_ruta']): ?>
-                                    <a class="idea-photo" href="buzon_foto.php?id=<?= $ideaId ?>" target="_blank" rel="noopener">
-                                        <img src="buzon_foto.php?id=<?= $ideaId ?>" alt="Foto adjunta a la idea #<?= $ideaId ?>" loading="lazy">
-                                    </a>
+                                <?php if ($cardAdjunto = idea_adjunto($idea)): ?>
+                                    <?php if ($cardAdjunto[0]): ?>
+                                        <a class="idea-photo" href="buzon_foto.php?id=<?= $ideaId ?>" target="_blank" rel="noopener">
+                                            <img src="buzon_foto.php?id=<?= $ideaId ?>" alt="Foto adjunta a la idea #<?= $ideaId ?>" loading="lazy">
+                                        </a>
+                                    <?php else: ?>
+                                        <a class="idea-file is-compact" href="buzon_foto.php?id=<?= $ideaId ?>" target="_blank" rel="noopener" title="<?= e($cardAdjunto[1]) ?>"><i class="ti <?= e($cardAdjunto[2]) ?>"></i></a>
+                                    <?php endif; ?>
                                 <?php endif; ?>
                                 <div class="idea-follow-summary">
                                     <?= badge_idea_puntaje($cardPuntaje) ?>
@@ -2263,6 +2555,13 @@ $userInitials = $userInitials !== '' ? $userInitials : 'U';
                                         <a class="btn-outline btn-sm" href="index.php?view=idea&id=<?= $ideaId ?>#paso-notificacion">Notificación</a>
                                     <?php endif; ?>
                                     <a class="btn-primary btn-sm" href="index.php?view=idea&id=<?= $ideaId ?>">Ver detalle</a>
+                                    <?php if (can_delete_records($user)): ?>
+                                        <form method="post" class="inline-form" data-confirm="¿Eliminar la idea #<?= $ideaId ?>? Se borran también su análisis, historial y adjunto. No se puede deshacer."><?= csrf_field() ?>
+                                            <input type="hidden" name="action" value="eliminar_idea">
+                                            <input type="hidden" name="id" value="<?= $ideaId ?>">
+                                            <button type="submit" class="icon-action is-danger" title="Eliminar idea (solo administradores)" aria-label="Eliminar idea #<?= $ideaId ?>"><i class="ti ti-trash"></i></button>
+                                        </form>
+                                    <?php endif; ?>
                                 </div>
                             </footer>
                         </article>
@@ -2293,129 +2592,176 @@ $userInitials = $userInitials !== '' ? $userInitials : 'U';
                 <?php
                 $mailSender = mail_smtp_sender();
                 $progressStatuses = explode(',', $mailSettings['avance_estados']);
+                $mailOn = $mailSettings['activo'] === '1' && mail_env_enabled();
+                $copyList = parse_mail_list($mailSettings['correos_copia']);
+                $previewKey = isset($mailPreviews[$_GET['plantilla'] ?? '']) ? (string) $_GET['plantilla'] : 'nueva';
+                $logFailed = count(array_filter($mailLog, static fn(array $r): bool => $r['estado'] !== 'enviado'));
                 ?>
                 <div class="section-header">
                     <div>
                         <div class="section-title">Avisos por correo</div>
-                        <div class="section-sub">Elige quien recibe un correo cuando llega una solicitud y cuando avanza.</div>
+                        <div class="section-sub">Quién recibe un correo, cómo se ve y qué se ha enviado.</div>
                     </div>
                 </div>
 
-                <div class="mail-status">
-                    <span class="mail-status-item <?= $mailSender !== '' ? 'is-ok' : 'is-bad' ?>">
-                        <i class="ti <?= $mailSender !== '' ? 'ti-circle-check' : 'ti-alert-triangle' ?>"></i>
-                        <?= $mailSender !== '' ? 'Servidor de correo listo · remitente ' . e($mailSender) : 'Falta configurar el servidor de correo (MAIL_* en login/.env)' ?>
-                    </span>
-                    <?php if (!mail_env_enabled()): ?>
-                        <span class="mail-status-item is-bad"><i class="ti ti-mail-off"></i>Apagado desde el servidor (SOLICITUDES_CORREO_ACTIVO=0)</span>
-                    <?php endif; ?>
+                <div class="mail-kpis">
+                    <div class="mail-kpi <?= $mailSender !== '' ? 'is-ok' : 'is-bad' ?>">
+                        <i class="ti <?= $mailSender !== '' ? 'ti-server-2' : 'ti-alert-triangle' ?>"></i>
+                        <div><span>Servidor SMTP</span><strong><?= $mailSender !== '' ? 'Listo' : 'Sin configurar' ?></strong>
+                            <small><?= $mailSender !== '' ? e($mailSender) : 'Administración › Correo (SMTP) del portal' ?></small></div>
+                    </div>
+                    <div class="mail-kpi <?= $mailOn ? 'is-ok' : 'is-warn' ?>">
+                        <i class="ti <?= $mailOn ? 'ti-bell-ringing' : 'ti-bell-off' ?>"></i>
+                        <div><span>Avisos</span><strong><?= $mailOn ? 'Encendidos' : 'Apagados' ?></strong>
+                            <small><?= !mail_env_enabled() ? 'Apagado desde el servidor (SOLICITUDES_CORREO_ACTIVO=0)' : ($mailOn ? 'Se envían según la configuración' : 'Solo queda la campana del sistema') ?></small></div>
+                    </div>
+                    <div class="mail-kpi">
+                        <i class="ti ti-send"></i>
+                        <div><span>Enviados · 30 días</span><strong><?= (int) $mailStats['enviados'] ?></strong>
+                            <small><?= $mailStats['ultimo'] ? 'Último: ' . e(date('d/m/Y H:i', strtotime((string) $mailStats['ultimo']))) : 'Sin envíos recientes' ?></small></div>
+                    </div>
+                    <div class="mail-kpi <?= $mailStats['fallidos'] > 0 ? 'is-bad' : '' ?>">
+                        <i class="ti ti-mail-x"></i>
+                        <div><span>Fallidos · 30 días</span><strong><?= (int) $mailStats['fallidos'] ?></strong>
+                            <small><?= $mailStats['fallidos'] > 0 ? 'Revisa el detalle en el historial' : 'Sin errores' ?></small></div>
+                    </div>
                 </div>
 
-                <form class="form-card mail-card" method="post" action="index.php?view=correos"><?= csrf_field() ?>
-                    <input type="hidden" name="action" value="guardar_config_correo">
+                <div class="mail-grid">
+                    <form class="form-card mail-config" method="post" action="index.php?view=correos"><?= csrf_field() ?>
+                        <input type="hidden" name="action" value="guardar_config_correo">
 
-                    <label class="mail-switch">
-                        <input type="checkbox" name="activo" value="1" <?= $mailSettings['activo'] === '1' ? 'checked' : '' ?>>
-                        <span><strong>Enviar avisos por correo</strong><small>Si lo apagas, solo queda la campana dentro del sistema.</small></span>
-                    </label>
+                        <label class="mail-toggle">
+                            <input type="checkbox" name="activo" value="1" <?= $mailSettings['activo'] === '1' ? 'checked' : '' ?>>
+                            <span class="mail-toggle-track" aria-hidden="true"></span>
+                            <span class="mail-toggle-text"><strong>Enviar avisos por correo</strong><small>Interruptor general. Apagado, los avisos solo aparecen en la campana del sistema.</small></span>
+                        </label>
 
-                    <div class="mail-block">
-                        <div class="mail-block-title"><i class="ti ti-inbox"></i>Cuando llega una solicitud nueva</div>
-                        <label class="permission-option">
-                            <input type="checkbox" name="nueva_destino" value="1" <?= $mailSettings['nueva_destino'] === '1' ? 'checked' : '' ?>>
-                            Avisar a los jefes del programa que la recibe
-                        </label>
-                        <label class="permission-option">
-                            <input type="checkbox" name="nueva_direccion" value="1" <?= $mailSettings['nueva_direccion'] === '1' ? 'checked' : '' ?>>
-                            Enviar copia a Direccion y superadmin
-                        </label>
-                        <div class="form-group">
-                            <label class="form-label" for="correos_copia">Correos adicionales en copia</label>
-                            <textarea class="form-control mail-textarea" id="correos_copia" name="correos_copia" placeholder="compras@cengicana.org, soporte@cengicana.org"><?= e($mailSettings['correos_copia']) ?></textarea>
-                            <div class="form-hint">Reciben todas las solicitudes nuevas. Separa varios con coma.</div>
+                        <section class="mail-block">
+                            <header><i class="ti ti-inbox"></i><div><strong>Solicitud nueva</strong><small>Quién se entera cuando llega una solicitud</small></div></header>
+                            <label class="mail-check">
+                                <input type="checkbox" name="nueva_destino" value="1" <?= $mailSettings['nueva_destino'] === '1' ? 'checked' : '' ?>>
+                                <span><strong>Jefes del programa que la recibe</strong><small>Recomendado: son quienes la toman y la delegan.</small></span>
+                            </label>
+                            <label class="mail-check">
+                                <input type="checkbox" name="nueva_direccion" value="1" <?= $mailSettings['nueva_direccion'] === '1' ? 'checked' : '' ?>>
+                                <span><strong>Copia a Dirección y superadmin</strong><small>Para dar visibilidad general de lo que entra.</small></span>
+                            </label>
+                            <div class="form-group">
+                                <label class="form-label" for="correos_copia">Correos adicionales en copia <?php if ($copyList): ?><span class="mail-count"><?= count($copyList) ?></span><?php endif; ?></label>
+                                <textarea class="form-control mail-textarea" id="correos_copia" name="correos_copia" rows="2" placeholder="compras@cengicana.org, soporte@cengicana.org"><?= e($mailSettings['correos_copia']) ?></textarea>
+                                <div class="form-hint">Reciben todas las solicitudes nuevas. Separa varios con coma.</div>
+                            </div>
+                        </section>
+
+                        <section class="mail-block">
+                            <header><i class="ti ti-progress-check"></i><div><strong>Avances al solicitante</strong><small>Se avisa cuando su solicitud pasa a estos estados, con el comentario del seguimiento</small></div></header>
+                            <div class="mail-chips">
+                                <?php foreach (MAIL_STATUSES as $statusOption): ?>
+                                    <label class="mail-chip mail-chip-<?= e($statusOption) ?>">
+                                        <input type="checkbox" name="avance_estados[]" value="<?= e($statusOption) ?>" <?= in_array($statusOption, $progressStatuses, true) ? 'checked' : '' ?>>
+                                        <span><i class="ti ti-check"></i><?= e(estado_label($statusOption)) ?></span>
+                                    </label>
+                                <?php endforeach; ?>
+                            </div>
+                        </section>
+
+                        <section class="mail-block mail-block-info">
+                            <header><i class="ti ti-bolt"></i><div><strong>Siempre activos</strong><small>Se envían mientras el interruptor general esté encendido</small></div></header>
+                            <ul class="mail-always">
+                                <li><i class="ti ti-user-check"></i>Asignación a responsable o apoyo</li>
+                                <li><i class="ti ti-checklist"></i>Tarea asignada</li>
+                                <li><i class="ti ti-user-plus"></i>Altas de personal (pedida, lista o descartada)</li>
+                                <li><i class="ti ti-bulb"></i>Avances del Buzón de ideas</li>
+                            </ul>
+                        </section>
+
+                        <div class="actions">
+                            <button class="btn-primary" type="submit"><i class="ti ti-device-floppy"></i>Guardar configuración</button>
                         </div>
-                    </div>
+                    </form>
 
-                    <div class="mail-block">
-                        <div class="mail-block-title"><i class="ti ti-progress-check"></i>Cuando la solicitud avanza, avisar al solicitante si pasa a</div>
-                        <div class="permissions-grid">
-                            <?php foreach (MAIL_STATUSES as $statusOption): ?>
-                                <label class="permission-option">
-                                    <input type="checkbox" name="avance_estados[]" value="<?= e($statusOption) ?>" <?= in_array($statusOption, $progressStatuses, true) ? 'checked' : '' ?>>
-                                    <?= e(estado_label($statusOption)) ?>
-                                </label>
+                    <div class="mail-studio" data-mail-studio>
+                        <div class="mail-studio-head">
+                            <div>
+                                <div class="mail-studio-title">Plantillas</div>
+                                <div class="mail-studio-sub">Así llega cada aviso (datos de ejemplo).</div>
+                            </div>
+                        </div>
+                        <div class="mail-tabs" role="tablist">
+                            <?php foreach ($mailPreviews as $key => [$tplLabel, , , $tplIcon]): ?>
+                                <button type="button" role="tab" class="mail-tab <?= $key === $previewKey ? 'is-active' : '' ?>" data-mail-tab="<?= e($key) ?>" aria-selected="<?= $key === $previewKey ? 'true' : 'false' ?>">
+                                    <i class="ti <?= e($tplIcon) ?>"></i><?= e($tplLabel) ?>
+                                </button>
                             <?php endforeach; ?>
                         </div>
-                        <div class="form-hint">El correo incluye la observacion que escribio quien actualizo la solicitud.</div>
+                        <?php foreach ($mailPreviews as $key => [$tplLabel, $tplTo, $tplWhen, , [$tplSubject, $tplHtml]]): ?>
+                            <div class="mail-preview-pane" data-mail-preview="<?= e($key) ?>" <?= $key === $previewKey ? '' : 'hidden' ?>>
+                                <div class="mail-envelope">
+                                    <div><span>Para</span><?= e($tplTo) ?></div>
+                                    <div><span>Cuándo</span><?= e($tplWhen) ?></div>
+                                    <div><span>Asunto</span><strong><?= e($tplSubject) ?></strong></div>
+                                </div>
+                                <div class="mail-device">
+                                    <iframe class="mail-preview-frame" title="Vista previa: <?= e($tplLabel) ?>" sandbox loading="lazy" srcdoc="<?= e($tplHtml) ?>"></iframe>
+                                </div>
+                            </div>
+                        <?php endforeach; ?>
+                        <form class="mail-test-bar" method="post" action="index.php?view=correos"><?= csrf_field() ?>
+                            <input type="hidden" name="action" value="probar_correo">
+                            <input type="hidden" name="plantilla" value="<?= e($previewKey) ?>" data-mail-test-template>
+                            <i class="ti ti-send"></i>
+                            <label class="sr-only" for="correo_prueba">Enviar prueba a</label>
+                            <input class="form-control" type="email" id="correo_prueba" name="correo_prueba" value="<?= e((string) $user['correo']) ?>" placeholder="correo@cengicana.org" required>
+                            <button class="btn-primary" type="submit" <?= $mailSender === '' ? 'disabled title="Configura primero el servidor SMTP"' : '' ?>>Enviar prueba de <span data-mail-test-label><?= e($mailPreviews[$previewKey][0]) ?></span></button>
+                        </form>
                     </div>
-
-                    <div class="actions">
-                        <button class="btn-primary" type="submit"><i class="ti ti-device-floppy"></i>Guardar configuracion</button>
-                    </div>
-                </form>
+                </div>
 
                 <div class="section-header users-section-header">
                     <div>
-                        <div class="section-title">Probar envio</div>
-                        <div class="section-sub">Envia un ejemplo con los datos de la ultima solicitud registrada.</div>
+                        <div class="section-title">Historial de envíos</div>
+                        <div class="section-sub">Los <?= count($mailLog) ?> correos más recientes enviados por el módulo.</div>
                     </div>
-                </div>
-                <form class="form-card mail-test" method="post" action="index.php?view=correos"><?= csrf_field() ?>
-                    <input type="hidden" name="action" value="probar_correo">
-                    <div class="form-group">
-                        <label class="form-label" for="correo_prueba">Enviar a</label>
-                        <input class="form-control" type="email" id="correo_prueba" name="correo_prueba" value="<?= e((string) $user['correo']) ?>" required>
-                    </div>
-                    <div class="form-group">
-                        <label class="form-label" for="plantilla">Plantilla</label>
-                        <select class="form-control" id="plantilla" name="plantilla" onchange="document.querySelectorAll('[data-mail-preview]').forEach(function (f) { f.hidden = f.dataset.mailPreview !== this.value; }, this)">
-                            <option value="nueva">Solicitud nueva (al que recibe)</option>
-                            <option value="avance">Avance (al solicitante)</option>
-                        </select>
-                    </div>
-                    <button class="btn-primary" type="submit"><i class="ti ti-send"></i>Enviar prueba</button>
-                </form>
-                <div class="mail-preview">
-                    <?php foreach ($mailPreviews as $previewKey => [$previewSubject, $previewHtml]): ?>
-                        <div data-mail-preview="<?= e($previewKey) ?>" <?= $previewKey === 'nueva' ? '' : 'hidden' ?>>
-                            <div class="mail-preview-subject"><span>Asunto</span><?= e($previewSubject) ?></div>
-                            <iframe class="mail-preview-frame" title="Vista previa del correo" sandbox srcdoc="<?= e('<body style="margin:16px;background:#fff">' . $previewHtml . '</body>') ?>"></iframe>
+                    <?php if ($mailLog): ?>
+                        <div class="mail-log-filter" role="group" aria-label="Filtrar historial">
+                            <button type="button" class="is-active" data-mail-log-filter="todos">Todos <span><?= count($mailLog) ?></span></button>
+                            <button type="button" data-mail-log-filter="fallido" <?= $logFailed ? '' : 'disabled' ?>>Fallidos <span><?= $logFailed ?></span></button>
                         </div>
-                    <?php endforeach; ?>
-                </div>
-
-                <div class="section-header users-section-header">
-                    <div>
-                        <div class="section-title">Ultimos envios</div>
-                        <div class="section-sub">Los 25 correos mas recientes enviados por el modulo.</div>
-                    </div>
+                    <?php endif; ?>
                 </div>
                 <?php if (!$mailLog): ?>
-                    <div class="panel-empty"><i class="ti ti-mail"></i>Todavia no se ha enviado ningun correo.</div>
+                    <div class="panel-empty"><i class="ti ti-mail"></i>Todavía no se ha enviado ningún correo.</div>
                 <?php else: ?>
                     <div class="table-card table-wrap">
-                        <table>
+                        <table class="mail-log">
                             <thead>
-                                <tr><th>Fecha</th><th>Tipo</th><th>Solicitud</th><th>Para</th><th>Asunto</th><th>Resultado</th></tr>
+                                <tr><th>Aviso</th><th>Para</th><th>Asunto</th><th>Fecha</th><th>Resultado</th></tr>
                             </thead>
                             <tbody>
                                 <?php foreach ($mailLog as $logRow): ?>
-                                    <tr>
-                                        <td><?= e(date('d/m/Y H:i', strtotime((string) $logRow['creado_en']))) ?></td>
-                                        <td><?= e(['nueva' => 'Nueva', 'avance' => 'Avance', 'asignacion' => 'Asignación', 'prueba' => 'Prueba'][$logRow['tipo']] ?? $logRow['tipo']) ?></td>
-                                        <td><?= e((string) $logRow['solicitud_codigo']) ?></td>
-                                        <td><?= e($logRow['destinatario']) ?></td>
-                                        <td><?= e($logRow['asunto']) ?></td>
+                                    <?php
+                                    [$logLabel, $logIcon] = MAIL_LOG_TIPOS[$logRow['tipo']] ?? [ucfirst((string) $logRow['tipo']), 'ti-mail'];
+                                    $logOk = $logRow['estado'] === 'enviado';
+                                    $logTime = strtotime((string) $logRow['creado_en']);
+                                    ?>
+                                    <tr data-mail-log-row="<?= $logOk ? 'enviado' : 'fallido' ?>" class="<?= $logOk ? '' : 'is-failed' ?>">
+                                        <td><span class="mail-type mail-type-<?= e((string) $logRow['tipo']) ?>"><i class="ti <?= e($logIcon) ?>"></i><?= e($logLabel) ?></span>
+                                            <?php if (!empty($logRow['solicitud_codigo'])): ?><div class="mail-log-code"><?= e((string) $logRow['solicitud_codigo']) ?></div><?php endif; ?></td>
+                                        <td class="mail-log-to"><?= e($logRow['destinatario']) ?></td>
+                                        <td class="mail-log-subject"><?= e($logRow['asunto']) ?></td>
+                                        <td class="mail-log-date" title="<?= e(date('d/m/Y H:i:s', $logTime)) ?>"><?= e(date('d/m/Y', $logTime)) ?><small><?= e(date('H:i', $logTime)) ?></small></td>
                                         <td>
-                                            <?php if ($logRow['estado'] === 'enviado'): ?>
-                                                <span class="badge badge-completado">Enviado</span>
+                                            <?php if ($logOk): ?>
+                                                <span class="mail-result is-ok"><i class="ti ti-circle-check"></i>Enviado</span>
                                             <?php else: ?>
-                                                <span class="badge badge-rechazado" title="<?= e((string) $logRow['error']) ?>">Fallido</span>
-                                                <div class="form-hint"><?= e((string) $logRow['error']) ?></div>
+                                                <span class="mail-result is-bad"><i class="ti ti-alert-circle"></i>Fallido</span>
+                                                <div class="mail-log-error"><?= e((string) $logRow['error']) ?></div>
                                             <?php endif; ?>
                                         </td>
                                     </tr>
                                 <?php endforeach; ?>
+                                <tr class="mail-log-empty" hidden><td colspan="5">No hay envíos fallidos.</td></tr>
                             </tbody>
                         </table>
                     </div>
@@ -2427,90 +2773,160 @@ $userInitials = $userInitials !== '' ? $userInitials : 'U';
             <?php if (!can_create_requests($user)): ?>
                 <div class="alert error">Tu usuario necesita un programa asignado para crear solicitudes.</div>
             <?php else: ?>
+                <?php
+                // Si el envio fallo, se conserva lo escrito (los adjuntos el navegador no los guarda).
+                $old = $error !== '' && ($_POST['action'] ?? '') === 'crear_solicitud' ? $_POST : [];
+                $oldTipo = (string) ($old['tipo'] ?? '');
+                $oldPrioridad = in_array($old['prioridad'] ?? '', ['baja', 'media', 'alta'], true) ? $old['prioridad'] : 'media';
+                $oldOrigen = (int) ($old['programa_origen_id'] ?? ($user['programa_id'] ?? 0));
+                $oldDestino = (int) ($old['programa_destino_id'] ?? 0);
+                $tiposSolicitud = [
+                    'compra' => ['ti-shopping-cart', 'Requerimiento de compra', 'Materiales, equipo o servicios. Lo recibe Administracion.'],
+                    'ti' => ['ti-device-laptop', 'Soporte TI', 'Equipo, accesos, sistemas o red. Lo recibe Administracion.'],
+                    'apoyo' => ['ti-users-group', 'Apoyo entre areas', 'Pide ayuda o un servicio a otro programa.'],
+                ];
+                ?>
                 <div class="section-header">
                     <div>
                         <div class="section-title">Nueva solicitud</div>
-                        <div class="section-sub">Registra compras, soporte TI o apoyo entre programas.</div>
+                        <div class="section-sub">Cuentanos que necesitas; la solicitud llega al jefe del area que la atiende y te avisamos de cada avance.</div>
                     </div>
                 </div>
-                <form class="form-card" method="post" enctype="multipart/form-data"><?= csrf_field() ?>
+                <form class="nr-layout" method="post" enctype="multipart/form-data" id="nueva-solicitud" data-today="<?= e(date('Y-m-d')) ?>"><?= csrf_field() ?>
                     <input type="hidden" name="action" value="crear_solicitud">
-                    <div class="form-grid">
-                        <div class="form-group">
-                            <label class="form-label" for="tipo">Tipo de solicitud <span class="req">*</span></label>
-                            <select class="form-control" id="tipo" name="tipo" required>
-                                <option value="">Seleccionar...</option>
-                                <option value="compra">Requerimiento de compra</option>
-                                <option value="ti">Soporte TI</option>
-                                <option value="apoyo">Apoyo entre areas</option>
-                            </select>
-                        </div>
-                        <div class="form-group">
-                            <label class="form-label" for="prioridad">Prioridad <span class="req">*</span></label>
-                            <select class="form-control" id="prioridad" name="prioridad" required>
-                                <option value="media">Media</option>
-                                <option value="alta">Alta</option>
-                                <option value="baja">Baja</option>
-                            </select>
-                        </div>
-                        <div class="form-group">
-                            <label class="form-label" id="programa_origen_label" for="programa_origen_id">Programa origen <span class="req">*</span></label>
-                            <select class="form-control" id="programa_origen_id" name="programa_origen_id" data-user-program-id="<?= (int) ($user['programa_id'] ?? 0) ?>" <?= is_superadmin($user) ? '' : 'disabled' ?> required>
-                                <?php foreach ($programs as $program): ?>
-                                    <option value="<?= (int) $program['id'] ?>" data-program-name="<?= e(strtolower($program['nombre'])) ?>" <?= (int) $program['id'] === (int) ($user['programa_id'] ?? 0) ? 'selected' : '' ?>>
-                                        <?= e($program['nombre']) ?>
-                                    </option>
+                    <div class="nr-main">
+                        <!-- 1. Tipo -->
+                        <section class="nr-section">
+                            <header class="nr-section-head"><span class="nr-num">1</span><div><h2>¿Que necesitas?</h2><p>Elige el tipo; el formulario se ajusta a tu eleccion.</p></div></header>
+                            <div class="nr-types" role="radiogroup" aria-label="Tipo de solicitud">
+                                <?php foreach ($tiposSolicitud as $valor => [$icono, $nombre, $ayuda]): ?>
+                                    <label class="nr-type">
+                                        <input type="radio" name="tipo" value="<?= e($valor) ?>" required <?= $oldTipo === $valor ? 'checked' : '' ?>>
+                                        <span class="nr-type-icon"><i class="ti <?= e($icono) ?>"></i></span>
+                                        <span class="nr-type-name"><?= e($nombre) ?></span>
+                                        <span class="nr-type-help"><?= e($ayuda) ?></span>
+                                        <i class="ti ti-circle-check-filled nr-type-check" aria-hidden="true"></i>
+                                    </label>
                                 <?php endforeach; ?>
-                            </select>
-                            <?php if (!is_superadmin($user)): ?>
-                                <input type="hidden" name="programa_origen_id" value="<?= (int) ($user['programa_id'] ?? 0) ?>">
-                            <?php endif; ?>
-                            <div class="form-hint" id="programa_origen_hint">
-                                <?= is_superadmin($user) ? 'El superadmin puede elegir el programa origen.' : 'Tu solicitud saldra desde el programa asignado a tu usuario.' ?>
                             </div>
-                        </div>
-                        <div class="form-group hidden" id="campo-programa-destino">
-                            <label class="form-label" for="programa_destino_id">Programa destino <span class="req">*</span></label>
-                            <select class="form-control" id="programa_destino_id" name="programa_destino_id">
-                                <option value="">Seleccionar...</option>
-                                <?php foreach ($programs as $program): ?>
-                                    <option value="<?= (int) $program['id'] ?>"><?= e($program['nombre']) ?></option>
-                                <?php endforeach; ?>
-                            </select>
-                        </div>
-                        <div class="form-group">
-                            <label class="form-label" for="fecha_requerida">Fecha requerida</label>
-                            <input class="form-control" type="date" id="fecha_requerida" name="fecha_requerida">
-                        </div>
-                        <div class="form-group">
-                            <label class="form-label" for="titulo">Titulo <span class="req">*</span></label>
-                            <input class="form-control" type="text" id="titulo" name="titulo" maxlength="180" required>
-                        </div>
-                        <div class="form-full hidden" id="campos-compra">
-                            <div class="form-grid">
+                        </section>
+
+                        <!-- 2. Ruta -->
+                        <section class="nr-section" data-needs-tipo>
+                            <header class="nr-section-head"><span class="nr-num">2</span><div><h2>¿De donde sale y a quien llega?</h2><p id="programa_origen_hint"><?= is_superadmin($user) ? 'Como superadmin puedes elegir el programa origen.' : 'Sale desde el programa asignado a tu usuario.' ?></p></div></header>
+                            <div class="nr-route">
+                                <div class="form-group">
+                                    <label class="form-label" id="programa_origen_label" for="programa_origen_id">Area solicitante <span class="req">*</span></label>
+                                    <select class="form-control" id="programa_origen_id" name="programa_origen_id" data-user-program-id="<?= (int) ($user['programa_id'] ?? 0) ?>" <?= is_superadmin($user) ? '' : 'disabled data-locked-by-role="1"' ?> required>
+                                        <?php foreach ($programs as $program): ?>
+                                            <option value="<?= (int) $program['id'] ?>" data-program-name="<?= e(strtolower($program['nombre'])) ?>" <?= (int) $program['id'] === $oldOrigen ? 'selected' : '' ?>>
+                                                <?= e($program['nombre']) ?>
+                                            </option>
+                                        <?php endforeach; ?>
+                                    </select>
+                                    <?php if (!is_superadmin($user)): ?>
+                                        <input type="hidden" name="programa_origen_id" value="<?= (int) ($user['programa_id'] ?? 0) ?>">
+                                    <?php endif; ?>
+                                </div>
+                                <span class="nr-route-arrow" aria-hidden="true"><i class="ti ti-arrow-right"></i></span>
+                                <div class="form-group hidden" id="campo-programa-destino">
+                                    <label class="form-label" for="programa_destino_id">Hacia <span class="req">*</span></label>
+                                    <select class="form-control" id="programa_destino_id" name="programa_destino_id">
+                                        <option value="">Elige el programa...</option>
+                                        <?php foreach ($programs as $program): ?>
+                                            <option value="<?= (int) $program['id'] ?>" <?= (int) $program['id'] === $oldDestino ? 'selected' : '' ?>><?= e($program['nombre']) ?></option>
+                                        <?php endforeach; ?>
+                                    </select>
+                                </div>
+                                <div class="form-group" id="destino-fijo">
+                                    <span class="form-label">Hacia</span>
+                                    <div class="nr-fixed-dest"><i class="ti ti-building"></i><span data-destino-fijo>Elige primero el tipo</span></div>
+                                </div>
+                            </div>
+                        </section>
+
+                        <!-- 3. Detalle -->
+                        <section class="nr-section" data-needs-tipo>
+                            <header class="nr-section-head"><span class="nr-num">3</span><div><h2>Detalle</h2><p>Un buen titulo y el contexto ayudan a resolverlo mas rapido.</p></div></header>
+                            <div class="form-group">
+                                <label class="form-label nr-label-count" for="titulo"><span>Titulo <span class="req">*</span></span><span class="nr-count" data-count-for="titulo">0/180</span></label>
+                                <input class="form-control nr-input-lg" type="text" id="titulo" name="titulo" maxlength="180" required value="<?= e((string) ($old['titulo'] ?? '')) ?>" placeholder="Ej.: Compra de reactivos para analisis de suelos">
+                            </div>
+                            <div class="nr-grid-2 hidden" id="campos-compra">
                                 <div class="form-group">
                                     <label class="form-label" for="proveedor_sugerido">Proveedor sugerido</label>
-                                    <input class="form-control" type="text" id="proveedor_sugerido" name="proveedor_sugerido">
+                                    <input class="form-control" type="text" id="proveedor_sugerido" name="proveedor_sugerido" value="<?= e((string) ($old['proveedor_sugerido'] ?? '')) ?>" placeholder="Opcional">
                                 </div>
                                 <div class="form-group">
-                                    <label class="form-label" for="monto_estimado">Monto estimado (Q)</label>
-                                    <input class="form-control" type="number" step="0.01" min="0" id="monto_estimado" name="monto_estimado">
+                                    <label class="form-label" for="monto_estimado">Monto estimado</label>
+                                    <div class="nr-money"><span>Q</span><input class="form-control" type="number" step="0.01" min="0" id="monto_estimado" name="monto_estimado" value="<?= e((string) ($old['monto_estimado'] ?? '')) ?>" placeholder="0.00"></div>
                                 </div>
                             </div>
-                        </div>
-                        <div class="form-group form-full">
-                            <label class="form-label" for="descripcion">Descripcion detallada <span class="req">*</span></label>
-                            <textarea class="form-control" id="descripcion" name="descripcion" required placeholder="Describe el requerimiento, contexto y justificacion."></textarea>
-                        </div>
-                        <div class="form-group form-full">
-                            <label class="form-label" for="adjuntos">Adjuntos <small class="form-hint">(cotizaciones, especificaciones, fotos...)</small></label>
+                            <div class="form-group">
+                                <label class="form-label nr-label-count" for="descripcion"><span>Descripcion detallada <span class="req">*</span></span><span class="nr-count" data-count-for="descripcion">0 caracteres</span></label>
+                                <textarea class="form-control nr-textarea" id="descripcion" name="descripcion" required rows="5" data-autogrow placeholder="¿Que se necesita, para que y por que? Incluye cantidades, ubicacion o cualquier dato que ayude."><?= e((string) ($old['descripcion'] ?? '')) ?></textarea>
+                            </div>
+                        </section>
+
+                        <!-- 4. Plazo -->
+                        <section class="nr-section" data-needs-tipo>
+                            <header class="nr-section-head"><span class="nr-num">4</span><div><h2>Prioridad y plazo</h2><p>Usa Alta solo si detiene el trabajo; el area responsable la vera primero.</p></div></header>
+                            <div class="nr-grid-2">
+                                <div class="form-group">
+                                    <span class="form-label">Prioridad <span class="req">*</span></span>
+                                    <div class="nr-segment" role="radiogroup" aria-label="Prioridad">
+                                        <?php foreach (['baja' => 'Baja', 'media' => 'Media', 'alta' => 'Alta'] as $valor => $etiqueta): ?>
+                                            <label class="is-<?= $valor ?>"><input type="radio" name="prioridad" value="<?= $valor ?>" <?= $oldPrioridad === $valor ? 'checked' : '' ?>><span><i class="nr-dot"></i><?= $etiqueta ?></span></label>
+                                        <?php endforeach; ?>
+                                    </div>
+                                </div>
+                                <div class="form-group">
+                                    <label class="form-label" for="fecha_requerida">Fecha requerida <small>(opcional)</small></label>
+                                    <input class="form-control" type="date" id="fecha_requerida" name="fecha_requerida" min="<?= e(date('Y-m-d')) ?>" value="<?= e((string) ($old['fecha_requerida'] ?? '')) ?>">
+                                    <div class="nr-quick-dates" aria-label="Atajos de fecha">
+                                        <button type="button" data-days="3">En 3 dias</button>
+                                        <button type="button" data-days="7">1 semana</button>
+                                        <button type="button" data-days="14">2 semanas</button>
+                                        <button type="button" data-days="30">1 mes</button>
+                                    </div>
+                                </div>
+                            </div>
+                        </section>
+
+                        <!-- 5. Adjuntos -->
+                        <section class="nr-section" data-needs-tipo>
+                            <header class="nr-section-head"><span class="nr-num">5</span><div><h2>Adjuntos <small>(opcional)</small></h2><p>Cotizaciones, especificaciones, fotos o capturas del problema.</p></div></header>
                             <?php render_dropzone('adjuntos', 'adjuntos'); ?>
+                            <?php if ($old): ?><p class="form-hint form-hint-warn"><i class="ti ti-paperclip"></i>Si habias adjuntado archivos, vuelve a seleccionarlos.</p><?php endif; ?>
+                        </section>
+                    </div>
+
+                    <!-- Resumen lateral -->
+                    <aside class="nr-aside">
+                        <div class="nr-summary">
+                            <div class="nr-summary-head">
+                                <strong>Resumen</strong>
+                                <span class="nr-progress-label" data-nr-progress>0 de 3 listos</span>
+                            </div>
+                            <div class="nr-progress"><span data-nr-bar></span></div>
+                            <dl class="nr-summary-list">
+                                <div><dt>Tipo</dt><dd data-sum="tipo">—</dd></div>
+                                <div><dt>Ruta</dt><dd data-sum="ruta">—</dd></div>
+                                <div><dt>Prioridad</dt><dd data-sum="prioridad">—</dd></div>
+                                <div><dt>Para</dt><dd data-sum="fecha">Sin fecha</dd></div>
+                                <div><dt>Adjuntos</dt><dd data-sum="adjuntos">Ninguno</dd></div>
+                            </dl>
+                            <ul class="nr-checklist">
+                                <li data-check="tipo"><i class="ti ti-circle"></i>Tipo de solicitud</li>
+                                <li data-check="destino" hidden><i class="ti ti-circle"></i>Programa destino</li>
+                                <li data-check="titulo"><i class="ti ti-circle"></i>Titulo</li>
+                                <li data-check="descripcion"><i class="ti ti-circle"></i>Descripcion</li>
+                            </ul>
+                            <button class="btn-primary nr-submit" type="submit"><i class="ti ti-send"></i>Enviar solicitud</button>
+                            <a class="nr-cancel" href="index.php?view=mis">Cancelar</a>
+                            <p class="nr-summary-note"><i class="ti ti-mail"></i>Recibiras un correo con el codigo y cada cambio de estado.</p>
                         </div>
-                    </div>
-                    <div class="actions">
-                        <a class="btn-outline" href="index.php?view=mis">Cancelar</a>
-                        <button class="btn-primary" type="submit"><i class="ti ti-send"></i>Enviar solicitud</button>
-                    </div>
+                    </aside>
                 </form>
             <?php endif; ?>
         <?php endif; ?>
@@ -2557,6 +2973,14 @@ $userInitials = $userInitials !== '' ? $userInitials : 'U';
                         <div class="request-tools">
                             <button type="button" class="btn-outline btn-sm" data-copy-link title="Copiar el enlace de esta solicitud"><i class="ti ti-link"></i><span>Copiar enlace</span></button>
                             <button type="button" class="btn-outline btn-sm" onclick="window.print()" title="Imprimir o guardar en PDF"><i class="ti ti-printer"></i><span>Imprimir</span></button>
+                            <?php if (can_delete_records($user)): ?>
+                                <form method="post" class="inline-form" data-confirm="¿Eliminar la solicitud <?= e($detail['codigo']) ?>? Se borran también su historial, tareas, asignaciones y adjuntos. No se puede deshacer."><?= csrf_field() ?>
+                                    <input type="hidden" name="action" value="eliminar_solicitud">
+                                    <input type="hidden" name="id" value="<?= (int) $detail['id'] ?>">
+                                    <input type="hidden" name="volver" value="<?= e($volverA) ?>">
+                                    <button type="submit" class="btn-outline btn-sm btn-delete" title="Solo administradores"><i class="ti ti-trash"></i><span>Eliminar</span></button>
+                                </form>
+                            <?php endif; ?>
                         </div>
                     </div>
                     <div class="request-head-main">
