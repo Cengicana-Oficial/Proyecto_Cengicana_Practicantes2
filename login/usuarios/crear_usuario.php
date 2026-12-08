@@ -232,13 +232,13 @@ if ($cengiAltaLimitada) $ingenios = array_values(array_filter($ingenios, static 
         <div class="form-field">
             <label for="nombre">Nombre</label>
             <input id="nombre" type="text" name="nombre" placeholder="Nombre completo"
-                   value="<?= htmlspecialchars($_POST['nombre'] ?? '') ?>" required autofocus>
+                   value="<?= htmlspecialchars((string) ($_POST['nombre'] ?? ($_GET['nombre'] ?? ''))) ?>" required autofocus>
         </div>
 
         <div class="form-field">
             <label for="correo">Correo</label>
             <input id="correo" type="email" name="correo" placeholder="correo@cengicana.org"
-                   value="<?= htmlspecialchars($_POST['correo'] ?? '') ?>" required>
+                   value="<?= htmlspecialchars((string) ($_POST['correo'] ?? ($_GET['correo'] ?? ''))) ?>" required>
         </div>
 
         <div class="form-field">
