@@ -107,6 +107,11 @@ agrega lo que falte. Se detiene en el primer error. Usa la imagen recién constr
 - Esquema que Comités, Solicitudes internas, Laboratorio y la central de usuarios definen en PHP
   (`deploy/mysql/migrar-esquema.php`, con `modulos_migrador`). Las páginas ya no crean tablas al
   abrirse.
+- Solicitudes internas (`migrar-esquema.php solicitudes`): tablas `altas_personal` (altas de personal
+  pedidas desde Mi equipo) y `buzon_envios` (límite de envíos del buzón público), y en `ideas` las
+  columnas `tiene_propuesta` y `foto_nombre` y `foto_mime` ampliada a 120. **Sin este paso el buzón
+  falla al enviar** («Table 'sistema_solicitudes.buzon_envios' doesn't exist») y Mi equipo no puede
+  pedir altas.
 - Inventario de precursores (SICIR, `inventario_precursores/`): base `sistema_inventario`, módulo, permisos `inventario.*` y roles en la central, y catálogo inicial (6 laboratorios, 14 productos) solo si la base está vacía (`migrar-esquema.php inventario`). Prueba: `DB_INVENTARIO_NAME=<base con "prueba"> php inventario_precursores/tests/dominio.php`.
 - SIGEC: `php artisan migrate --force` (estaciones meteorológicas, NDVI…), también con `modulos_migrador`.
 
@@ -137,6 +142,14 @@ de las funciones de esquema, que solo corren con `ESQUEMA_MIGRANDO`). Con los pe
   equipo, no `172.x.x.x` ni `127.0.0.1`. Si sale la del proxy, los límites se aplican a todos los usuarios a la vez.
 - `docker compose -f docker-compose.prod.yml exec app php cengicursos/cron_recordatorio_pago.php --simular`:
   revisar a quién se escribiría antes de programar el cron.
+- **Solicitudes internas:** comprobar las columnas nuevas con
+  `docker compose -f docker-compose.prod.yml exec -T mysql sh -c 'mysql -uroot -p"$MYSQL_ROOT_PASSWORD" -e "SHOW COLUMNS FROM sistema_solicitudes.ideas LIKE \"tiene_propuesta\"; SHOW TABLES FROM sistema_solicitudes LIKE \"altas_personal\""'`
+  (debe devolver una fila en cada consulta). Enviar una idea de prueba en `/sistema_de_solicitudes/buzon.php`
+  con «No» en la pregunta 3 y un PDF adjunto, revisarla en Buzón de ideas y eliminarla (botón de papelera,
+  solo administradores).
+- **Correos de Solicitudes internas:** en Solicitudes → Correos, el indicador «Servidor SMTP» debe decir
+  «Listo». Si dice «Sin configurar», cargar el SMTP en el portal (Administración → Correo (SMTP)): es un
+  dato de la base de producción, no viaja con el código. Enviar una prueba desde esa misma vista.
 - `docker compose -f docker-compose.prod.yml ps recibos-worker comites-correos-worker` en estado `running`;
   `docker compose -f docker-compose.prod.yml logs comites-correos-worker` no debe decir «SMTP sin configurar».
 
@@ -184,6 +197,21 @@ Antes de activar el de pagos, revisar su salida con `--simular` (paso 6).
   de instructores ya no se abren por su dirección `/uploads/...`; solo desde el sistema, con sesión y
   permiso. Enlaces copiados antes dejarán de funcionar.
 - **Solicitudes internas:** un formulario abierto desde antes del despliegue pide recargar la página.
+- **Solicitudes internas, usuarios y equipos:** la vista Usuarios guía la asignación de programa y rol. Un
+  jefe puede pedir desde Mi equipo la cuenta de alguien que no tiene usuario; los administradores la ven
+  pendiente en Usuarios («Crear cuenta» abre el formulario del portal con nombre y correo) y, al crearse,
+  la persona queda sola en el programa como colaborador.
+- **Solicitudes internas, nueva solicitud:** formulario por secciones; el origen es siempre el área
+  solicitante y las de compras y TI van a Administración.
+- **Solicitudes internas, correos:** todos los avisos (solicitud nueva, avance, asignación, tarea, altas y
+  buzón) usan una plantilla nueva. La vista Correos muestra el estado del envío, la vista previa de cada
+  plantilla con envío de prueba y el historial con filtro de fallidos.
+- **Solicitudes internas, eliminar:** solo los administradores (superadmin o quien gestiona usuarios del
+  módulo) pueden eliminar solicitudes e ideas, con su historial y sus archivos. No se puede deshacer.
+- **Buzón de ideas:** nueva pregunta «¿Tienes alguna propuesta para corregirlo?»; con «No» basta reportar
+  el problema (en la revisión aparece como «Solo reporte»). El adjunto acepta foto, PDF, Word o Excel de
+  hasta 10 MB.
+- **Menú Sistemas:** CengiSalas, CengiVisitas y CengiBodegas (antes SICIR) aparecen con su logo.
 
 ## Volver atrás
 
