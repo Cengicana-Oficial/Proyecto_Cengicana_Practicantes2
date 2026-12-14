@@ -269,7 +269,7 @@ export default {
         return;
       }
       this.$swal.fire({
-        title: `Eliminar "${p.nombre}"`, text: 'Esta accion no se puede deshacer.', icon: 'warning', showCancelButton: true, confirmButtonText: 'Eliminar', cancelButtonText: 'Cancelar',
+        titleText: `Eliminar "${p.nombre}"`, text: 'Esta accion no se puede deshacer.', icon: 'warning', showCancelButton: true, confirmButtonText: 'Eliminar', cancelButtonText: 'Cancelar',
         confirmButtonColor: '#FF6B00', cancelButtonColor: '#CED2D5', focusCancel: true,
       }).then((r) => {
         if (!r.isConfirmed) return;
@@ -303,7 +303,7 @@ export default {
         return;
       }
       this.$swal.fire({
-        title: `Eliminar "${t.nombre}"`, html: t.analitos ? `Tambien se eliminan sus ${t.analitos} analito(s) y sus campos configurados.` : '', icon: 'warning',
+        titleText: `Eliminar "${t.nombre}"`, html: t.analitos ? `Tambien se eliminan sus ${t.analitos} analito(s) y sus campos configurados.` : '', icon: 'warning',
         showCancelButton: true, confirmButtonText: 'Eliminar', cancelButtonText: 'Cancelar', confirmButtonColor: '#FF6B00', cancelButtonColor: '#CED2D5', focusCancel: true,
       }).then((r) => {
         if (!r.isConfirmed) return;
@@ -337,7 +337,7 @@ export default {
         return;
       }
       this.$swal.fire({
-        title: `Eliminar "${d.nombre}"`, icon: 'warning', showCancelButton: true, confirmButtonText: 'Eliminar', cancelButtonText: 'Cancelar',
+        titleText: `Eliminar "${d.nombre}"`, icon: 'warning', showCancelButton: true, confirmButtonText: 'Eliminar', cancelButtonText: 'Cancelar',
         confirmButtonColor: '#FF6B00', cancelButtonColor: '#CED2D5', focusCancel: true,
       }).then((r) => {
         if (!r.isConfirmed) return;

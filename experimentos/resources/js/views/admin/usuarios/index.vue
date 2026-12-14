@@ -220,7 +220,7 @@ export default {
     },
     quitar(u) {
       this.$swal.fire({
-        title: `¿Quitar a "${u.nombre}" de Experimentos?`,
+        titleText: `¿Quitar a "${u.nombre}" de Experimentos?`,
         text: 'La persona sigue existiendo en el portal; solo pierde el acceso a este módulo.',
         icon: 'warning',
         showCancelButton: true,

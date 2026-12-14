@@ -111,7 +111,7 @@ class ProgramasController extends Controller
         $request->merge(['sigla' => strtoupper(trim((string) $request->input('sigla')))]);
 
         return $request->validate([
-            'nombre' => 'required|string|max:150',
+            'nombre' => ['required', 'string', 'max:150', 'not_regex:/[<>]/'],
             'sigla' => ['required', 'regex:/^[A-Z][A-Z0-9]{1,3}$/', Rule::unique('programas', 'sigla')->ignore($programa)],
             'descripcion' => 'nullable|string|max:1000',
             'lider' => 'nullable|string|max:150',
@@ -119,6 +119,7 @@ class ProgramasController extends Controller
         ], [
             'sigla.regex' => 'La sigla debe tener de 2 a 4 letras o numeros y empezar con una letra (por ejemplo COS o MIP).',
             'sigla.unique' => 'Esa sigla ya la usa otro programa.',
+            'nombre.not_regex' => 'El nombre del programa no puede contener los caracteres < o >.',
         ], [
             'nombre' => 'nombre del programa',
             'sigla' => 'sigla',
