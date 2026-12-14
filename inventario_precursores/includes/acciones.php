@@ -138,7 +138,7 @@ function inv_vale_crear(PDO $pdo, PDO $menuPdo, array $u, array $post): array
             ? 'Seleccione el jefe o supervisor inmediato que dará el visto bueno.'
             : 'Nadie puede dar el visto bueno a vales del laboratorio ' . $lab['nombre'] . '. Pida a Administración asignar el permiso «Autorizar vales».');
     }
-    $jefe = $candidatos[$jefeId];
+    $jefe = ['id' => $jefeId, 'nombre' => $candidatos[$jefeId]];
 
     $matriz = [];
     foreach (inv_productos_de_lab($pdo, $labId) as $p) {
@@ -183,8 +183,8 @@ function inv_vale_crear(PDO $pdo, PDO $menuPdo, array $u, array $post): array
         $anio = (int) date('Y');
         $correlativo = inv_siguiente($pdo, 'vale-' . $anio);
         $numero = sprintf('VAL-%d-%04d', $anio, $correlativo);
-        $pdo->prepare('INSERT INTO vales (numero, anio, correlativo, fecha, laboratorio_id, solicitante_id, solicitante, proyecto, jefe, estado) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
-            ->execute([$numero, $anio, $correlativo, inv_hoy(), $labId, $u['id'], $u['nombre'], $proyecto, $jefe, 'Pendiente']);
+        $pdo->prepare('INSERT INTO vales (numero, anio, correlativo, fecha, laboratorio_id, solicitante_id, solicitante, proyecto, jefe, jefe_id, estado) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
+            ->execute([$numero, $anio, $correlativo, inv_hoy(), $labId, $u['id'], $u['nombre'], $proyecto, $jefe['nombre'], $jefe['id'], 'Pendiente']);
         $valeId = (int) $pdo->lastInsertId();
         $insertar = $pdo->prepare('INSERT INTO vale_items (vale_id, producto_id, cantidad, observaciones) VALUES (?, ?, ?, ?)');
         foreach ($items as $productoId => $it) {
@@ -220,7 +220,14 @@ function inv_vale_autorizar(PDO $pdo, array $u, array $post): array
             throw new InvError('El vale ya no está pendiente de visto bueno.');
         }
         if (!inv_puede_autorizar_vale($u, $vale)) {
-            throw new InvError('No puede dar el visto bueno a este vale (permiso, laboratorio o vale propio).');
+            throw new InvError('No puede dar el visto bueno a este vale (permiso, laboratorio, vale propio o no es el jefe elegido).');
+        }
+        // Solo el superadmin firma en lugar del jefe elegido: el vale pasa a nombre de quien firma.
+        if ((int) ($vale['jefe_id'] ?? 0) !== $u['id']) {
+            $pdo->prepare('UPDATE vales SET jefe = ?, jefe_id = ? WHERE id = ?')->execute([$u['nombre'], $u['id'], $valeId]);
+            if ((int) ($vale['jefe_id'] ?? 0) > 0) {
+                inv_bitacora($pdo, $valeId, $u, 'Visto bueno reasignado de «' . (string) $vale['jefe'] . '» a ' . $u['nombre']);
+            }
         }
         $firmaId = inv_firma_guardar($pdo, $firma, $u['id']);
         $pdo->prepare('INSERT INTO vale_firmas (vale_id, tipo, firma_id) VALUES (?, ?, ?)')->execute([$valeId, 'aut', $firmaId]);
@@ -245,7 +252,7 @@ function inv_vale_cerrar(PDO $pdo, array $u, array $post, bool $anular): array
                 throw new InvError('Solo se puede anular un vale autorizado, y con el permiso correspondiente.');
             }
         } elseif (!inv_puede_autorizar_vale($u, $vale)) {
-            throw new InvError('No puede rechazar este vale (permiso, laboratorio, vale propio o ya no está pendiente).');
+            throw new InvError('No puede rechazar este vale (permiso, laboratorio, vale propio, no es el jefe elegido o ya no está pendiente).');
         }
         $estado = $anular ? 'Anulado' : 'Rechazado';
         $pdo->prepare('UPDATE vales SET estado = ?, motivo = ? WHERE id = ?')->execute([$estado, $motivo, $valeId]);
