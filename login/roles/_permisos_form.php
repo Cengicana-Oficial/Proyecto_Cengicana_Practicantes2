@@ -5,7 +5,7 @@
  *
  * Cengilabs se muestra por etapa del flujo actual (permisos_laboratorio_catalogo()), con
  * plantillas de los roles del laboratorio; los permisos obsoletos no se ofrecen y, si el rol ya
- * los tenía, se conservan sin mostrarse.
+ * los tenía, se muestran aparte (Permisos heredados) para poder quitarlos.
  */
 // Solo se usa incluido desde crear_rol.php / editar_rol.php (protegidos por _guard.php).
 if (realpath($_SERVER['SCRIPT_FILENAME'] ?? '') === __FILE__) {
@@ -88,9 +88,28 @@ foreach (array_intersect(array_keys($sinUso), $permisosRol) as $permisoSinUso): 
                     </div>
                 </div>
             <?php endforeach; ?>
-            <?php foreach (array_intersect(permisos_laboratorio_obsoletos(), $permisosRol) as $obsoleto): ?>
-                <input type="hidden" name="permisos[]" value="<?= $e($obsoleto) ?>">
-            <?php endforeach; ?>
+            <?php $heredadosLab = array_values(array_intersect(permisos_laboratorio_obsoletos(), $permisosRol));
+            if ($heredadosLab): ?>
+                <!-- Obsoletos que el rol aún tiene: algunas pantallas antiguas (LABC) todavía los
+                     consultan, así que se muestran para poder quitarlos en vez de reenviarse ocultos. -->
+                <div class="permiso-etapa" data-etapa="heredados">
+                    <div class="permiso-etapa-head">
+                        <h5>Permisos heredados (en desuso)</h5>
+                    </div>
+                    <p class="permiso-section-copy">Este rol conserva permisos de pantallas anteriores (LABC) que ya no se asignan. Desmárquelos para retirar ese acceso; una vez quitados no se pueden volver a asignar.</p>
+                    <div class="permisos-grid">
+                        <?php foreach ($heredadosLab as $obsoleto): ?>
+                            <label class="permiso-item">
+                                <input type="checkbox" name="permisos[]" value="<?= $e($obsoleto) ?>" data-cengilabs checked>
+                                <span>
+                                    <strong><?= $e($obsoleto) ?></strong>
+                                    <small>Permiso en desuso</small>
+                                </span>
+                            </label>
+                        <?php endforeach; ?>
+                    </div>
+                </div>
+            <?php endif; ?>
         </section>
     <?php elseif ($grupo === 'Permisos de Comités'):
         // Tabla por sección del menú del módulo (permisos_comites.php): Ver / Gestionar.

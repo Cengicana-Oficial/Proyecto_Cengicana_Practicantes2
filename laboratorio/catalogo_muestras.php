@@ -30,6 +30,11 @@ function catalogoMuestrasFlashLabel(string $msg): string
     return $map[$msg] ?? '';
 }
 
+if (empty($_SESSION['catalogo_muestras_csrf'])) {
+    $_SESSION['catalogo_muestras_csrf'] = bin2hex(random_bytes(32));
+}
+$csrfCampo = '<input type="hidden" name="csrf_token" value="' . htmlspecialchars($_SESSION['catalogo_muestras_csrf'], ENT_QUOTES, 'UTF-8') . '">';
+
 $message = '';
 $editingRow = null;
 $query = trim((string) ($_GET['q'] ?? ''));
@@ -41,6 +46,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     $idTipo = isset($_POST['id_tipo']) ? (int) $_POST['id_tipo'] : 0;
 
     try {
+        if (!hash_equals($_SESSION['catalogo_muestras_csrf'], (string) ($_POST['csrf_token'] ?? ''))) {
+            throw new RuntimeException('La sesión del editor expiró. Recarga la página e inténtalo nuevamente.');
+        }
         if ($action === 'toggle') {
             $nuevoEstado = isset($_POST['activo']) && (int) $_POST['activo'] === 1 ? 1 : 0;
             if ($idTipo <= 0) {
@@ -757,7 +765,7 @@ $sampleVisuals = [
                                                     <i class="fa-solid fa-pen-to-square"></i>
                                                     Editar
                                                 </a>
-                                                <form method="post" onsubmit="return confirm('¿Cambiar el estado de este tipo de muestra?');">
+                                                <form method="post" onsubmit="return confirm('¿Cambiar el estado de este tipo de muestra?');"><?= $csrfCampo ?>
                                                     <input type="hidden" name="action" value="toggle">
                                                     <input type="hidden" name="id_tipo" value="<?= (int) $fila['id_tipo'] ?>">
                                                     <input type="hidden" name="activo" value="<?= (int) ($fila['activo'] ?? 1) === 1 ? 0 : 1 ?>">
@@ -788,7 +796,7 @@ $sampleVisuals = [
                 </div>
 
                 <?php if ($editingRow): ?>
-                    <form method="post" class="form-grid">
+                    <form method="post" class="form-grid"><?= $csrfCampo ?>
                         <input type="hidden" name="id_tipo" value="<?= (int) $editingRow['id_tipo'] ?>">
                         <input type="hidden" name="action" value="save">
 

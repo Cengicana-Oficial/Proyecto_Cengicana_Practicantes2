@@ -159,6 +159,25 @@ function sembrar_permisos_base(PDO $conn)
         }
     }
 
+    // Editar catálogos de Cengilabs reemplaza a laboratorio.analisis.editar (que la migración
+    // inicial dio también a técnicos y analistas). Mientras ningún rol lo tenga, se le da al
+    // Jefe de laboratorio para que no pierda la edición del catálogo al desplegar. Solo en la
+    // migración: si después se quita en Roles y permisos, abrir esas pantallas no lo devuelve.
+    if (defined('ESQUEMA_MIGRANDO')) {
+        $asignados = $conn->query("
+            SELECT COUNT(*) FROM rol_permiso rp
+            JOIN permisos p ON p.id = rp.permiso_id AND p.nombre_permiso = 'laboratorio.catalogos.editar'
+        ")->fetchColumn();
+        if ((int) $asignados === 0) {
+            $conn->exec("
+                INSERT IGNORE INTO rol_permiso (rol_id, permiso_id)
+                SELECT r.id, p.id FROM roles r
+                JOIN permisos p ON p.nombre_permiso = 'laboratorio.catalogos.editar'
+                WHERE r.nombre_rol = 'Jefe de laboratorio'
+            ");
+        }
+    }
+
     // Experimentos: menu por rol y conexion API de Clima (login/config/permisos_sigec.php).
     foreach (permisos_sigec_todos() as $nombre => [, $descripcion]) {
         $actualizar->execute([$nombre, $descripcion]);
