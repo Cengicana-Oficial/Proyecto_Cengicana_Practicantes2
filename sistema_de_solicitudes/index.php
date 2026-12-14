@@ -1413,12 +1413,21 @@ $userInitials = $userInitials !== '' ? $userInitials : 'U';
                             <?php if (!$users): ?>
                                 <tr><td colspan="<?= can_manage_users($user) ? 7 : 6 ?>">No hay usuarios para mostrar.</td></tr>
                             <?php endif; ?>
+                            <?php
+                            // Rol de todos los usuarios en una consulta y permisos una vez por rol (no por fila).
+                            $rolesEfectivos = cengi_rm_roles_en_modulo($menuPdo, array_column($users, 'id'), current_module_names()[0]);
+                            $permisosPorRol = [];
+                            ?>
                             <?php foreach ($users as $userItem): ?>
                                 <?php
                                 $formId = 'usuario-programa-form-' . (int) $userItem['id'];
-                                $rolEfectivo = cengi_rm_rol_en_modulo($menuPdo, (int) $userItem['id'], current_module_names()[0]);
+                                $rolEfectivo = $rolesEfectivos[(int) $userItem['id']] ?? null;
+                                $rolEfectivoId = (int) ($rolEfectivo['rol_id'] ?? 0);
+                                if (!isset($permisosPorRol[$rolEfectivoId])) {
+                                    $permisosPorRol[$rolEfectivoId] = cengi_rm_permisos_rol($menuPdo, $rolEfectivoId);
+                                }
                                 $datosAcceso = $userItem;
-                                $datosAcceso['permissions'] = cengi_rm_permisos_rol($menuPdo, $rolEfectivo['rol_id'] ?? 0);
+                                $datosAcceso['permissions'] = $permisosPorRol[$rolEfectivoId];
                                 $estadoCrear = can_create_requests($datosAcceso) ? 'Habilitado'
                                     : (has_permission($datosAcceso, 'solicitudes_internas.crear') ? 'Falta programa de origen' : 'Falta permiso de creación');
                                 $itemRole = module_role($userItem);
