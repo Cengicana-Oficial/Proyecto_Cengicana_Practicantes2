@@ -8,7 +8,7 @@
  * Si un módulo cambia su menú o los permisos que consulta, actualizar aquí.
  *   - Cengicursos: cengicursos/menu.php (cengi_nav_estructura) y cengicursos/revisar_permisos.php.
  *     Su pantalla Roles y permisos usa las áreas de cengicursos/accesos_helpers.php.
- *   - Visitas: Pruebas/public/admin/dashboard_unificado.php y modulos/solicitudes_unificadas.php.
+ *   - Visitas: visitas/public/admin/dashboard_unificado.php y modulos/solicitudes_unificadas.php.
  *   - Solicitudes internas: sistema_de_solicitudes/index.php e includes/functions.php.
  *   - Portal: login/Menu.php (Administración).
  * Cengilabs, Comités, Inventario y Experimentos tienen su propio catálogo.
@@ -88,6 +88,10 @@ function permisos_menus_catalogo()
             'Catálogos' => [
                 'gestionar_areas' => ['Gestionar áreas', 'Opción Áreas: crear, editar y eliminar áreas de interés.'],
             ],
+            'Pagos' => [
+                'ver_pagos' => ['Ver pagos', 'Panel de pagos de Visitas y comprobantes, en consulta.'],
+                'gestionar_pagos' => ['Gestionar pagos', 'Marcar visitas como pagadas y gestionar sus comprobantes.'],
+            ],
         ],
         'Permisos de solicitudes internas' => [
             'Solicitudes' => [
@@ -126,11 +130,6 @@ function permisos_sin_uso()
     return [
         'gestionar_roles' => 'Roles y permisos del portal es solo del superadmin (login/roles/_guard.php).',
         'ver_cursos_cengi' => 'En Cursos, la opción Cursos la ve cualquier rol del módulo.',
-        'ver_pagos' => 'El panel de pagos de Visitas se controla por rol, no por permiso.',
-        'gestionar_pagos' => 'El panel de pagos de Visitas se controla por rol, no por permiso.',
-        'cengisalas.salas.admin' => 'CengiSalas aún no tiene pantallas.',
-        'cengisalas.salas.manager' => 'CengiSalas aún no tiene pantallas.',
-        'cengisalas.salas.user' => 'CengiSalas aún no tiene pantallas.',
     ];
 }
 

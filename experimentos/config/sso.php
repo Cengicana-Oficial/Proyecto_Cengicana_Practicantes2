@@ -80,8 +80,9 @@ return [
     ],
 
     // A donde va "Cerrar sesion" de SIGEC: el logout del portal, que cierra su sesion y
-    // muestra login/login.php. Ruta del mismo host (sin dominio).
-    'logout_url' => env('SIGEC_LOGOUT_URL', '/Pruebas/public/admin/logout.php'),
+    // muestra login/login.php. Ruta del mismo host (sin dominio). visitas/.../logout.php cierra
+    // la sesion de Visitas y redirige a login/cengisalas_logout.php, que cierra la del portal.
+    'logout_url' => env('SIGEC_LOGOUT_URL', '/visitas/public/admin/logout.php'),
 
     // A donde va quien entra a SIGEC sin sesion (expirada o cerrada): el login del portal.
     'login_url' => env('SIGEC_LOGIN_URL', '/login/login.php'),

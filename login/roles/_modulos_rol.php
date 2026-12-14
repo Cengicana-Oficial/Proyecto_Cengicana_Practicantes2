@@ -57,6 +57,7 @@ function rol_mod_grupo_permisos($nombreModulo)
         'experiment' => 'Experimentos',
         'solicitudes internas' => 'Solicitudes internas',
         'visita' => 'Visitas',
+        'salas' => 'CengiSalas',
     ];
     foreach ($mapa as $clave => $grupo) {
         if (strpos($n, $clave) !== false) {

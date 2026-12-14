@@ -160,3 +160,18 @@ SELECT u.id, m.id
 FROM usuarios u
 CROSS JOIN modulos m
 WHERE u.es_superadmin = 1;
+
+-- Servidor de correo comun a todos los modulos (login/correo/smtp.php, login/config/smtp_central.php).
+CREATE TABLE IF NOT EXISTS configuracion_smtp (
+  id TINYINT UNSIGNED NOT NULL PRIMARY KEY,
+  activo TINYINT(1) NOT NULL DEFAULT 1,
+  host VARCHAR(190) NOT NULL DEFAULT '',
+  puerto SMALLINT UNSIGNED NOT NULL DEFAULT 2525,
+  cifrado VARCHAR(10) NOT NULL DEFAULT 'tls',
+  usuario VARCHAR(190) NOT NULL DEFAULT '',
+  clave_cifrada TEXT NULL,
+  remitente_correo VARCHAR(190) NOT NULL DEFAULT '',
+  remitente_nombre VARCHAR(120) NOT NULL DEFAULT 'CENGICAÑA',
+  actualizado_por INT NULL,
+  actualizado_en TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;

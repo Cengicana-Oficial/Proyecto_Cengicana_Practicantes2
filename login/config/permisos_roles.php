@@ -31,6 +31,10 @@ function asegurar_tablas_permisos(PDO $conn)
                     ON DELETE CASCADE
             )
         ");
+
+        // Servidor de correo comun a todos los modulos (Administracion > Correo (SMTP)).
+        require_once __DIR__ . '/smtp_central.php';
+        cengi_smtp_asegurar_tabla($conn);
     }
 
     sembrar_permisos_base($conn);
@@ -39,6 +43,9 @@ function asegurar_tablas_permisos(PDO $conn)
 function sembrar_permisos_base(PDO $conn)
 {
     $permisos = [
+        'cengisalas.salas.admin' => 'Acceso a CengiSalas con todo el panel de administracion.',
+        'cengisalas.salas.user' => 'Acceso a CengiSalas como cliente: solo panel Principal.',
+        'cengisalas.salas.manager' => 'Acceso a Principal, Solicitudes pago y Reporteria de CengiSalas.',
         'ver_dashboard' => 'Permite ver el dashboard general',
         'gestionar_solicitudes' => 'Permite aprobar y rechazar solicitudes del modulo de visitas',
         'ver_solicitudes' => 'Permite ver el listado de solicitudes del modulo de visitas',
@@ -156,25 +163,6 @@ function sembrar_permisos_base(PDO $conn)
     foreach (permisos_laboratorio_catalogo() as $seccion) {
         foreach ($seccion['permisos'] as $nombre => [, $descripcion]) {
             $actualizar->execute([$nombre, $descripcion]);
-        }
-    }
-
-    // Editar catálogos de Cengilabs reemplaza a laboratorio.analisis.editar (que la migración
-    // inicial dio también a técnicos y analistas). Mientras ningún rol lo tenga, se le da al
-    // Jefe de laboratorio para que no pierda la edición del catálogo al desplegar. Solo en la
-    // migración: si después se quita en Roles y permisos, abrir esas pantallas no lo devuelve.
-    if (defined('ESQUEMA_MIGRANDO')) {
-        $asignados = $conn->query("
-            SELECT COUNT(*) FROM rol_permiso rp
-            JOIN permisos p ON p.id = rp.permiso_id AND p.nombre_permiso = 'laboratorio.catalogos.editar'
-        ")->fetchColumn();
-        if ((int) $asignados === 0) {
-            $conn->exec("
-                INSERT IGNORE INTO rol_permiso (rol_id, permiso_id)
-                SELECT r.id, p.id FROM roles r
-                JOIN permisos p ON p.nombre_permiso = 'laboratorio.catalogos.editar'
-                WHERE r.nombre_rol = 'Jefe de laboratorio'
-            ");
         }
     }
 
@@ -317,6 +305,7 @@ function obtener_permisos_rol(PDO $conn, $rolId)
 function agrupar_permisos(array $permisos)
 {
     $grupos = [
+        'Permisos de CengiSalas' => [],
         'Permisos de visitas' => [],
         'Permisos de cursos' => [],
         'Permisos de solicitudes internas' => [],
@@ -340,6 +329,10 @@ function clasificar_grupo_permiso($nombrePermiso)
 {
     $nombre = strtolower((string) $nombrePermiso);
 
+    if (strpos($nombre, 'cengisalas.salas.') === 0) {
+        return 'Permisos de CengiSalas';
+    }
+
     if (strpos($nombre, 'inventario.') === 0) {
         return 'Permisos de Inventario';
     }
@@ -353,15 +346,13 @@ function clasificar_grupo_permiso($nombrePermiso)
         return 'Permisos de solicitudes internas';
     }
 
-    // Antes que la regla de cursos, que atrapa cualquier nombre con "cengi" o "ingenio".
-    if (strpos($nombre, 'cengisalas.') === 0) {
-        return 'Permisos generales';
-    }
+    // Antes que la regla de cursos, que atrapa cualquier nombre con "ingenio".
     if ($nombre === 'gestionar_ingenios') {
         return 'Permisos de usuarios y accesos';
     }
-    // Opción Inicio del panel de Visitas (Pruebas/public/admin/dashboard_unificado.php).
-    if ($nombre === 'ver_dashboard') {
+    // Opción Inicio del panel de Visitas (visitas/public/admin/dashboard_unificado.php) y su
+    // panel de pagos (dashboard_pago.php y gestionar_*_pago*.php).
+    if ($nombre === 'ver_dashboard' || $nombre === 'ver_pagos' || $nombre === 'gestionar_pagos') {
         return 'Permisos de visitas';
     }
 
@@ -403,6 +394,7 @@ function clasificar_grupo_permiso($nombrePermiso)
 function titulo_corto_grupo_permiso($grupo)
 {
     $mapa = [
+        'Permisos de CengiSalas' => 'CengiSalas',
         'Permisos de visitas' => 'Visitas',
         'Permisos de cursos' => 'Cengicursos',
         'Permisos de solicitudes internas' => 'Solicitudes internas',
@@ -421,6 +413,7 @@ function titulo_corto_grupo_permiso($grupo)
 function descripcion_grupo_permiso($grupo)
 {
     $mapa = [
+        'Permisos de CengiSalas' => 'Selecciona un solo perfil para el modulo de salones. Los usuarios de este rol lo heredaran.',
         'Permisos de visitas' => 'Controla solicitudes, areas, correos y seguimiento del modulo de visitas.',
         'Permisos de cursos' => 'Agrupa acciones para cursos, participantes, notas, ingenios y asignaciones.',
         'Permisos de solicitudes internas' => 'Controla acceso a solicitudes, usuarios y programas del modulo Sistema de solicitudes.',
@@ -439,6 +432,9 @@ function descripcion_grupo_permiso($grupo)
 function etiqueta_permiso($nombrePermiso)
 {
     $mapa = [
+        'cengisalas.salas.admin' => 'Administrador de CengiSalas',
+        'cengisalas.salas.user' => 'Usuario estandar de CengiSalas',
+        'cengisalas.salas.manager' => 'Gestor de CengiSalas',
         'ver_dashboard' => 'Ver dashboard',
         'ver_solicitudes' => 'Ver solicitudes',
         'ver_solicitudes_aprobadas' => 'Ver solicitudes aprobadas',

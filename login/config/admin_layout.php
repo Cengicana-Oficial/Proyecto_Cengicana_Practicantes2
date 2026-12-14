@@ -35,6 +35,7 @@ if (!function_exists('cengi_admin_header')) {
         if ($esSuper) {
             $links['usuarios'] = ['../usuarios/usuarios.php', 'group', 'Usuarios'];
             $links['roles'] = ['../roles/roles.php', 'admin_panel_settings', 'Roles y permisos'];
+            $links['correo'] = ['../correo/smtp.php', 'mail', 'Correo'];
         }
         if (cengi_admin_puede('gestionar_modulos')) {
             $links['modulos'] = ['../modulos/modulos.php', 'widgets', 'Módulos'];
@@ -87,7 +88,7 @@ if (!function_exists('cengi_admin_header')) {
                         </div>
                     </div>
                     <span class="session-status"><i></i> Sesión activa</span>
-                    <a href="../../Pruebas/public/admin/logout.php" class="logout-link">
+                    <a href="../../visitas/public/admin/logout.php" class="logout-link">
                         <span class="material-symbols-outlined">logout</span>
                         Cerrar sesión
                     </a>

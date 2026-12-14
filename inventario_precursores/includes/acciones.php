@@ -426,6 +426,9 @@ function inv_entrada_registrar(PDO $pdo, array $u, array $post): array
     return inv_tx($pdo, static function () use ($pdo, $u, $lab, $producto, $campos): array {
         // Evita registrar dos veces la misma compra (doble envio o captura repetida).
         if ($campos['factura'] !== '' && $campos['lote_proveedor'] !== '') {
+            // Serializa los ingresos del mismo producto: sin este bloqueo dos envios simultaneos
+            // pasan ambos la comprobacion y se registran dos veces (AUD-2026-006/B-5).
+            $pdo->prepare('SELECT id FROM productos WHERE id = ? FOR UPDATE')->execute([$producto['id']]);
             $dup = $pdo->prepare('SELECT id, lote FROM entradas WHERE anulada = 0 AND producto_id = ? AND factura = ? AND lote_proveedor = ? LIMIT 1');
             $dup->execute([$producto['id'], $campos['factura'], $campos['lote_proveedor']]);
             if ($previa = $dup->fetch()) {

@@ -77,7 +77,7 @@ function directorio_enviar(PDO $pdo,array $user,array $d,string $html,string $co
     $asunto=trim((string)($d['asunto'] ?? '')); $cuerpo=trim((string)($d['cuerpo'] ?? ''));
     if ($asunto==='' || mb_strlen($asunto)>220 || mb_strlen($cuerpo)>15000) throw new RuntimeException('Revisa el asunto y el mensaje.');
     foreach (['MAIL_HOST','MAIL_USERNAME','MAIL_PASSWORD','MAIL_FROM_ADDRESS'] as $key) {
-        if (in_array(app_env_value($key),['','change-me'],true)) throw new RuntimeException('Configura las credenciales SMTP en deploy/env/login.env para enviar correos. La lista aún no se ha enviado.');
+        if (in_array(app_env_value($key),['','change-me'],true)) throw new RuntimeException('Configura el servidor de correo en el portal (Administración > Correo (SMTP)) para enviar correos. La lista aún no se ha enviado.');
     }
     directorio_dependencias();
     $mail=new \PHPMailer\PHPMailer\PHPMailer(true);

@@ -389,7 +389,7 @@ function lab_logout_url(): string
     $base = lab_base_path();
     $parent = $base ? rtrim(str_replace('\\', '/', dirname($base)), '/') : '';
 
-    return ($parent === '' ? '' : $parent) . '/Pruebas/public/admin/logout.php';
+    return ($parent === '' ? '' : $parent) . '/visitas/public/admin/logout.php';
 }
 
 function lab_redirect_to_login(): void

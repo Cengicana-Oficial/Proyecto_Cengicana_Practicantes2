@@ -42,6 +42,14 @@ function app_env_value(string $key, string $default = ''): string
         }
     }
 
+    // Correo: la configuracion del portal (Administracion > Correo (SMTP)) gana sobre el .env.
+    if (str_starts_with($key, 'MAIL_') && is_file($smtpCentral = dirname(__DIR__, 2) . '/login/config/smtp_central.php')) {
+        require_once $smtpCentral;
+        if (($portal = cengi_smtp_valor($key)) !== null) {
+            return $portal;
+        }
+    }
+
     $value = getenv($key);
     if ($value !== false) {
         return (string) $value;

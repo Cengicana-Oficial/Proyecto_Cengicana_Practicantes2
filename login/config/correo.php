@@ -45,6 +45,19 @@ function cengi_login_enviar_correo_reset(string $destinatario, string $nombre, s
 
     $fromEmail = $_ENV['MAIL_FROM_ADDRESS'] ?? '';
     $fromName = $_ENV['MAIL_FROM_NAME'] ?? 'CENGICANA';
+    $smtpCifrado = 'tls';
+
+    // La configuracion de Administracion > Correo (SMTP) gana sobre el .env.
+    require_once __DIR__ . '/smtp_central.php';
+    if (($central = cengi_smtp_config()) !== null) {
+        $smtpHost = $central['host'];
+        $smtpPort = $central['port'];
+        $smtpUser = $central['username'];
+        $smtpPassword = $central['password'];
+        $fromEmail = $central['from_address'];
+        $fromName = $central['from_name'];
+        $smtpCifrado = $central['encryption'];
+    }
 
     if ($smtpUser === '' || $smtpPassword === '' || $fromEmail === '') {
         error_log('login: configuracion SMTP2GO incompleta (MAIL_USERNAME/MAIL_PASSWORD/MAIL_FROM_ADDRESS); no se pudo enviar el correo de reseteo.');
@@ -84,7 +97,8 @@ function cengi_login_enviar_correo_reset(string $destinatario, string $nombre, s
             $mail->Username = $smtpUser;
             $mail->Password = $smtpPassword;
 
-            $mail->SMTPSecure = PHPMailer::ENCRYPTION_STARTTLS;
+            $mail->SMTPSecure = cengi_smtp_secure($smtpCifrado, $smtpPort);
+            $mail->SMTPAutoTLS = $smtpCifrado !== 'none';
             $mail->Port = $smtpPort;
 
             $mail->CharSet = 'UTF-8';
