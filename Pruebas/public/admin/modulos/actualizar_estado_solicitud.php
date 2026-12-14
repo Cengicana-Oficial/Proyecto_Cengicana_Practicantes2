@@ -3,8 +3,6 @@ session_start();
 require_once("../../../config/conexion.php");
 require_once("../../../config/auth.php"); visitas_exigir_permiso(["gestionar_solicitudes"]);
 
-error_reporting(E_ALL);
-ini_set('display_errors', 1);
 
 /* verificar login */
 if (!isset($_SESSION['usuario'])) {

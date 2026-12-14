@@ -1,20 +1,7 @@
 <?php
 session_start();
 require_once("../../config/conexion.php");
-require_once("../../config/PermissionManager.php");
-
-error_reporting(E_ALL);
-ini_set('display_errors', 1);
-
-if (!isset($_SESSION['usuario'])) {
-    header("Location: login.php");
-    exit;
-}
-
-if (!PermissionManager::can('gestionar_solicitudes')) {
-    header("Location: dashboard_unificado.php?modulo=solicitudes");
-    exit;
-}
+require_once("../../config/auth.php"); visitas_exigir_permiso(["gestionar_solicitudes"]);
 
 /* verificar envío */
 if ($_SERVER['REQUEST_METHOD'] !== 'POST') {

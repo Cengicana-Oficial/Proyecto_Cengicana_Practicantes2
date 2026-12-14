@@ -1,9 +1,8 @@
 <?php
 require_once("../../config/conexion.php");
-require_once("../../config/PermissionManager.php");
+require_once("../../config/auth.php"); visitas_exigir_permiso(["gestionar_solicitudes"]);
 
-session_start();
-if (!PermissionManager::can('gestionar_solicitudes')) {
+if ($_SERVER['REQUEST_METHOD'] !== 'POST') {
     header("Location: dashboard_unificado.php?modulo=solicitudes");
     exit;
 }

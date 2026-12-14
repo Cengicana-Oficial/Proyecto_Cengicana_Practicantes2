@@ -1,11 +1,7 @@
 ﻿<?php
 session_start();
 require_once("../../config/conexion.php");
-
-if (!isset($_SESSION['usuario']) || !isset($_SESSION['rol_id']) || $_SESSION['rol_id'] != 9) {
-    header("Location: login.php");
-    exit;
-}
+require_once("../../config/auth.php"); visitas_exigir_permiso(["gestionar_pagos"]);
 
 if ($_SERVER['REQUEST_METHOD'] !== 'POST') {
     header("Location: dashboard_pago.php");

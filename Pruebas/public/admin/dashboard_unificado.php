@@ -2,8 +2,6 @@
 require_once("../../config/auth.php");
 require_login();
 
-error_reporting(E_ALL);
-ini_set('display_errors', 1);
 
 $conn = conexion::conectar();
 $modulo = $_GET['modulo'] ?? 'inicio';

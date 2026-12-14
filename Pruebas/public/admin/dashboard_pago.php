@@ -1,14 +1,7 @@
 ﻿<?php
 session_start();
 require_once("../../config/conexion.php");
-
-error_reporting(E_ALL);
-ini_set('display_errors', 1);
-
-if (!isset($_SESSION['usuario'])) {
-    header("Location: login.php");
-    exit;
-}
+require_once("../../config/auth.php"); visitas_exigir_permiso(["ver_pagos", "gestionar_pagos"]);
 
 $conn = Conexion::conectar();
 
