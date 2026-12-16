@@ -110,31 +110,33 @@ Route::middleware(['auth'])->group(function () {
         Route::put('fotos/{foto}', [FotosParcelaController::class, 'update'])->name('fotos.update');
         Route::delete('fotos/{foto}', [FotosParcelaController::class, 'destroy'])->name('fotos.destroy');
 
+        // Las rutas de la pagina Clima exigen menu.clima; listar estaciones, sus datos y el estado ICC
+        // quedan sin el, porque tambien los usa la pestaña Clima de cada ensayo.
         Route::get('clima/estaciones', [ClimaController::class, 'estaciones'])->name('clima.estaciones');
-        Route::post('clima/estaciones', [ClimaController::class, 'store'])->name('clima.estaciones.store');
-        Route::put('clima/estaciones/{estacion}', [ClimaController::class, 'update'])->name('clima.estaciones.update');
-        Route::delete('clima/estaciones/{estacion}', [ClimaController::class, 'destroy'])->name('clima.estaciones.destroy');
+        Route::post('clima/estaciones', [ClimaController::class, 'store'])->name('clima.estaciones.store')->middleware('can:menu.clima');
+        Route::put('clima/estaciones/{estacion}', [ClimaController::class, 'update'])->name('clima.estaciones.update')->middleware('can:menu.clima');
+        Route::delete('clima/estaciones/{estacion}', [ClimaController::class, 'destroy'])->name('clima.estaciones.destroy')->middleware('can:menu.clima');
         Route::get('clima/estaciones/{estacion}/datos', [ClimaController::class, 'datos'])->name('clima.estaciones.datos');
-        Route::post('clima/estaciones/{estacion}/importar', [ClimaController::class, 'importar'])->name('clima.estaciones.importar');
+        Route::post('clima/estaciones/{estacion}/importar', [ClimaController::class, 'importar'])->name('clima.estaciones.importar')->middleware('can:menu.clima');
         Route::get('clima', [ClimaController::class, 'pagina'])->name('clima.index')->middleware('can:menu.clima');
-        Route::get('clima/consulta', [ClimaController::class, 'consulta'])->name('clima.consulta');
-        Route::get('clima/analisis', [ClimaController::class, 'analisis'])->name('clima.analisis');
-        Route::get('clima/serie', [ClimaController::class, 'serie'])->name('clima.serie');
-        Route::get('clima/base/estado', [ClimaBaseController::class, 'estado'])->name('clima.base.estado');
-        Route::get('clima/base/cobertura-mes', [ClimaBaseController::class, 'coberturaMes'])->name('clima.base.cobertura');
-        Route::get('clima/base/bitacora', [ClimaBaseController::class, 'bitacora'])->name('clima.base.bitacora');
-        Route::get('clima/calidad/rangos', [ClimaBaseController::class, 'rangos'])->name('clima.calidad.rangos');
-        Route::put('clima/calidad/rangos', [ClimaBaseController::class, 'guardarRangos'])->name('clima.calidad.rangos.guardar');
-        Route::post('clima/calidad/revisar', [ClimaBaseController::class, 'revisar'])->name('clima.calidad.revisar');
-        Route::get('clima/calidad/hallazgos', [ClimaBaseController::class, 'hallazgos'])->name('clima.calidad.hallazgos');
-        Route::post('clima/calidad/accion', [ClimaBaseController::class, 'accion'])->name('clima.calidad.accion');
-        Route::post('clima/estaciones-catalogo', [ClimaController::class, 'importarCatalogo'])->name('clima.estaciones.catalogo');
-        Route::get('clima/estaciones-plantilla', [ClimaController::class, 'plantillaCatalogo'])->name('clima.estaciones.plantilla');
+        Route::get('clima/consulta', [ClimaController::class, 'consulta'])->name('clima.consulta')->middleware('can:menu.clima');
+        Route::get('clima/analisis', [ClimaController::class, 'analisis'])->name('clima.analisis')->middleware('can:menu.clima');
+        Route::get('clima/serie', [ClimaController::class, 'serie'])->name('clima.serie')->middleware('can:menu.clima');
+        Route::get('clima/base/estado', [ClimaBaseController::class, 'estado'])->name('clima.base.estado')->middleware('can:menu.clima');
+        Route::get('clima/base/cobertura-mes', [ClimaBaseController::class, 'coberturaMes'])->name('clima.base.cobertura')->middleware('can:menu.clima');
+        Route::get('clima/base/bitacora', [ClimaBaseController::class, 'bitacora'])->name('clima.base.bitacora')->middleware('can:menu.clima');
+        Route::get('clima/calidad/rangos', [ClimaBaseController::class, 'rangos'])->name('clima.calidad.rangos')->middleware('can:menu.clima');
+        Route::put('clima/calidad/rangos', [ClimaBaseController::class, 'guardarRangos'])->name('clima.calidad.rangos.guardar')->middleware('can:menu.clima');
+        Route::post('clima/calidad/revisar', [ClimaBaseController::class, 'revisar'])->name('clima.calidad.revisar')->middleware('can:menu.clima');
+        Route::get('clima/calidad/hallazgos', [ClimaBaseController::class, 'hallazgos'])->name('clima.calidad.hallazgos')->middleware('can:menu.clima');
+        Route::post('clima/calidad/accion', [ClimaBaseController::class, 'accion'])->name('clima.calidad.accion')->middleware('can:menu.clima');
+        Route::post('clima/estaciones-catalogo', [ClimaController::class, 'importarCatalogo'])->name('clima.estaciones.catalogo')->middleware('can:menu.clima');
+        Route::get('clima/estaciones-plantilla', [ClimaController::class, 'plantillaCatalogo'])->name('clima.estaciones.plantilla')->middleware('can:menu.clima');
         Route::get('clima/icc', [ClimaController::class, 'iccEstado'])->name('clima.icc');
-        Route::post('clima/icc/sincronizar', [ClimaController::class, 'iccSincronizar'])->name('clima.icc.sincronizar');
-        Route::get('clima/icc/config', [ClimaController::class, 'iccConfig'])->name('clima.icc.config');
-        Route::put('clima/icc/config', [ClimaController::class, 'iccConfigGuardar'])->name('clima.icc.config.guardar');
-        Route::post('clima/icc/probar', [ClimaController::class, 'iccProbar'])->name('clima.icc.probar');
+        Route::post('clima/icc/sincronizar', [ClimaController::class, 'iccSincronizar'])->name('clima.icc.sincronizar')->middleware('can:menu.clima');
+        Route::get('clima/icc/config', [ClimaController::class, 'iccConfig'])->name('clima.icc.config')->middleware('can:menu.clima');
+        Route::put('clima/icc/config', [ClimaController::class, 'iccConfigGuardar'])->name('clima.icc.config.guardar')->middleware('can:menu.clima');
+        Route::post('clima/icc/probar', [ClimaController::class, 'iccProbar'])->name('clima.icc.probar')->middleware('can:menu.clima');
 
         Route::get('variables', [VariablesController::class, 'index'])->name('variables.index')->middleware('can:menu.variables');
         Route::post('variables', [VariablesController::class, 'store'])->name('variables.store');
@@ -158,23 +160,23 @@ Route::middleware(['auth'])->group(function () {
         Route::get('muestras', [MuestrasController::class, 'index'])->name('muestras.index')->middleware('can:menu.muestras');
 
         Route::get('muestras/generar', [MuestrasGenController::class, 'index'])->name('muestras-gen.index')->middleware('can:menu.muestras');
-        Route::post('muestras/generar', [MuestrasGenController::class, 'store'])->name('muestras-gen.store');
-        Route::get('muestras/generar/lote', [MuestrasGenController::class, 'lote'])->name('muestras-gen.lote');
-        Route::post('muestras/campos', [MuestrasGenController::class, 'guardarCampo'])->name('muestras-campos.store');
-        Route::put('muestras/campos/{campo}', [MuestrasGenController::class, 'guardarCampo'])->name('muestras-campos.update');
-        Route::delete('muestras/campos/{campo}', [MuestrasGenController::class, 'eliminarCampo'])->name('muestras-campos.destroy');
+        Route::post('muestras/generar', [MuestrasGenController::class, 'store'])->name('muestras-gen.store')->middleware('can:menu.muestras');
+        Route::get('muestras/generar/lote', [MuestrasGenController::class, 'lote'])->name('muestras-gen.lote')->middleware('can:menu.muestras');
+        Route::post('muestras/campos', [MuestrasGenController::class, 'guardarCampo'])->name('muestras-campos.store')->middleware('can:menu.muestras');
+        Route::put('muestras/campos/{campo}', [MuestrasGenController::class, 'guardarCampo'])->name('muestras-campos.update')->middleware('can:menu.muestras');
+        Route::delete('muestras/campos/{campo}', [MuestrasGenController::class, 'eliminarCampo'])->name('muestras-campos.destroy')->middleware('can:menu.muestras');
 
         Route::get('muestras/consulta', [MuestrasConsultaController::class, 'index'])->name('muestras-consulta.index')->middleware('can:menu.muestras');
-        Route::put('muestras/consulta/{muestra}', [MuestrasConsultaController::class, 'update'])->name('muestras-consulta.update');
-        Route::post('muestras/consulta/lote', [MuestrasConsultaController::class, 'lote'])->name('muestras-consulta.lote');
-        Route::post('muestras/consulta/sincronizar-laboratorio', [MuestrasConsultaController::class, 'sincronizarLaboratorio'])->name('muestras-consulta.sincronizar');
-        Route::get('muestras/consulta/vinculos-sugeridos', [MuestrasConsultaController::class, 'sugerencias'])->name('muestras-consulta.sugerencias');
-        Route::get('muestras/consulta/envios-laboratorio', [MuestrasConsultaController::class, 'enviosLaboratorio'])->name('muestras-consulta.envios');
-        Route::post('muestras/consulta/vincular', [MuestrasConsultaController::class, 'vincular'])->name('muestras-consulta.vincular');
-        Route::post('muestras/consulta/{muestra}/desvincular', [MuestrasConsultaController::class, 'desvincular'])->name('muestras-consulta.desvincular');
+        Route::put('muestras/consulta/{muestra}', [MuestrasConsultaController::class, 'update'])->name('muestras-consulta.update')->middleware('can:menu.muestras');
+        Route::post('muestras/consulta/lote', [MuestrasConsultaController::class, 'lote'])->name('muestras-consulta.lote')->middleware('can:menu.muestras');
+        Route::post('muestras/consulta/sincronizar-laboratorio', [MuestrasConsultaController::class, 'sincronizarLaboratorio'])->name('muestras-consulta.sincronizar')->middleware('can:menu.muestras');
+        Route::get('muestras/consulta/vinculos-sugeridos', [MuestrasConsultaController::class, 'sugerencias'])->name('muestras-consulta.sugerencias')->middleware('can:menu.muestras');
+        Route::get('muestras/consulta/envios-laboratorio', [MuestrasConsultaController::class, 'enviosLaboratorio'])->name('muestras-consulta.envios')->middleware('can:menu.muestras');
+        Route::post('muestras/consulta/vincular', [MuestrasConsultaController::class, 'vincular'])->name('muestras-consulta.vincular')->middleware('can:menu.muestras');
+        Route::post('muestras/consulta/{muestra}/desvincular', [MuestrasConsultaController::class, 'desvincular'])->name('muestras-consulta.desvincular')->middleware('can:menu.muestras');
         Route::get('imagenes-geo', [ImagenesGeoController::class, 'index'])->name('imagenes-geo.index')->middleware('can:menu.imagenes_geo');
-        Route::post('imagenes-geo', [ImagenesGeoController::class, 'store'])->name('imagenes-geo.store');
-        Route::delete('imagenes-geo/{imagen}', [ImagenesGeoController::class, 'destroy'])->name('imagenes-geo.destroy');
+        Route::post('imagenes-geo', [ImagenesGeoController::class, 'store'])->name('imagenes-geo.store')->middleware('can:menu.imagenes_geo');
+        Route::delete('imagenes-geo/{imagen}', [ImagenesGeoController::class, 'destroy'])->name('imagenes-geo.destroy')->middleware('can:menu.imagenes_geo');
 
         // Las graficas se integraron: campo y laboratorio en Evaluaciones › Graficos; clima en Ensayos › Clima.
         Route::get('graficas', fn () => redirect()->route('investigacion.evaluaciones.index', ['tab' => 'graficos', 'vista' => 'tiempo']))->name('graficas.index');
@@ -203,13 +205,14 @@ Route::middleware(['auth'])->group(function () {
         Route::post('formularios/respuestas/promover', [FormulariosController::class, 'promover'])->name('formularios.respuestas.promover');
         Route::delete('formularios/respuestas/{respuesta}', [FormulariosController::class, 'destroyRespuesta'])->name('formularios.respuestas.destroy');
 
+        // Exportar evaluaciones tambien se usa desde Evaluaciones: queda solo con la ability del controlador.
         Route::get('reportes', [ReportesController::class, 'index'])->name('reportes.index')->middleware('can:menu.reportes');
         Route::get('reportes/exportar/evaluaciones', [ReportesController::class, 'exportarEvaluaciones'])->name('reportes.exportar-evaluaciones');
-        Route::get('reportes/exportar/muestras-lab', [ReportesController::class, 'exportarMuestrasLab'])->name('reportes.exportar-muestras-lab');
-        Route::get('reportes/exportar/ensayos', [ReportesController::class, 'exportarEnsayos'])->name('reportes.exportar-ensayos');
-        Route::get('reportes/exportar/bitacora', [ReportesController::class, 'exportarBitacora'])->name('reportes.exportar-bitacora');
-        Route::get('reportes/exportar/parcelas', [ReportesController::class, 'exportarParcelas'])->name('reportes.exportar-parcelas');
-        Route::get('reportes/exportar/ndvi', [ReportesController::class, 'exportarNdvi'])->name('reportes.exportar-ndvi');
+        Route::get('reportes/exportar/muestras-lab', [ReportesController::class, 'exportarMuestrasLab'])->name('reportes.exportar-muestras-lab')->middleware('can:menu.reportes');
+        Route::get('reportes/exportar/ensayos', [ReportesController::class, 'exportarEnsayos'])->name('reportes.exportar-ensayos')->middleware('can:menu.reportes');
+        Route::get('reportes/exportar/bitacora', [ReportesController::class, 'exportarBitacora'])->name('reportes.exportar-bitacora')->middleware('can:menu.reportes');
+        Route::get('reportes/exportar/parcelas', [ReportesController::class, 'exportarParcelas'])->name('reportes.exportar-parcelas')->middleware('can:menu.reportes');
+        Route::get('reportes/exportar/ndvi', [ReportesController::class, 'exportarNdvi'])->name('reportes.exportar-ndvi')->middleware('can:menu.reportes');
         Route::get('reportes/informe/{ensayo}', [ReportesController::class, 'informe'])->name('reportes.informe');
         Route::get('reportes/resumen/{ensayo}', [ReportesController::class, 'resumenEnsayo'])->name('reportes.resumen-ensayo');
     });

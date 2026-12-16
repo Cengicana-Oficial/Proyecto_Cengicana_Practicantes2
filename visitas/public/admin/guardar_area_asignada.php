@@ -6,6 +6,12 @@ if (!PermissionManager::can('gestionar_solicitudes')) {
     exit;
 }
 
+// Solo por POST: el token CSRF lo valida config/auth.php únicamente en POST.
+if ($_SERVER['REQUEST_METHOD'] !== 'POST') {
+    header("Location: dashboard_unificado.php?modulo=solicitudes");
+    exit;
+}
+
 $conn = conexion::conectar();
 
 $id_solicitud = $_POST['id_solicitud'];

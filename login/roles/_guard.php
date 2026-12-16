@@ -15,3 +15,19 @@
 if (empty($_SESSION['es_superadmin']) || (int) $_SESSION['es_superadmin'] !== 1) {
     die("Acceso restringido");
 }
+
+/** Token CSRF de los formularios de Crear rol y Editar rol (uno por sesión). */
+function roles_csrf_token()
+{
+    if (empty($_SESSION['roles_form_csrf'])) {
+        $_SESSION['roles_form_csrf'] = bin2hex(random_bytes(32));
+    }
+    return $_SESSION['roles_form_csrf'];
+}
+
+/** True si el POST trae el token de roles_csrf_token(). */
+function roles_csrf_valido()
+{
+    return is_string($_POST['csrf'] ?? null) && !empty($_SESSION['roles_form_csrf'])
+        && hash_equals($_SESSION['roles_form_csrf'], $_POST['csrf']);
+}

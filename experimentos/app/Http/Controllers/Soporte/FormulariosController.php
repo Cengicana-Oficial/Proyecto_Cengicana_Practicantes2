@@ -16,6 +16,7 @@ use App\Services\RolesPortal;
 use Illuminate\Http\Request;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\Auth;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Gate;
 use Illuminate\Support\Str;
@@ -39,8 +40,11 @@ class FormulariosController extends Controller
 
         if ($user->can('manage_formularios')) {
             // Los muestreadores se dan de alta en el portal: se traen a SIGEC aunque aun no hayan
-            // entrado, para que aparezcan en "Nueva asignacion".
-            app(RolesPortal::class)->sincronizarUsuariosLocales();
+            // entrado, para que aparezcan en "Nueva asignacion". Lo hace la tarea programada
+            // experimentos:sincronizar-usuarios; aqui solo como respaldo, a lo mas cada 10 minutos.
+            if (Cache::add('experimentos.sincronizar-usuarios', 1, now()->addMinutes(10))) {
+                app(RolesPortal::class)->sincronizarUsuariosLocales();
+            }
 
             $ensayoIds = Ensayo::visiblesPara($user)->pluck('id');
 

@@ -474,7 +474,7 @@ export default {
         .catch((err) => {
           const r = err.response;
           const msg = (r && r.data && (r.data.errors ? Object.values(r.data.errors).flat().join(' ') : r.data.message)) || 'No se pudo guardar.';
-          this.$swal.fire({ icon: 'error', title: `Error en ${s.nombre}`, text: msg });
+          this.$swal.fire({ icon: 'error', titleText: `Error en ${s.nombre}`, text: msg });
           if (enLote) throw err;
         })
         .finally(() => { this.guardando = null; });

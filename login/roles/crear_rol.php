@@ -18,7 +18,9 @@ if ($_POST) {
     $nombre = trim($_POST['nombre'] ?? '');
     $permisosSeleccionados = $_POST['permisos'] ?? [];
 
-    if ($nombre === "") {
+    if (!roles_csrf_valido()) {
+        $error = "La sesión del formulario expiró. Vuelve a intentarlo.";
+    } elseif ($nombre === "") {
         $error = "El nombre no puede estar vacio";
     } else {
         $check = $conn->prepare("SELECT id FROM roles WHERE nombre_rol = ?");
@@ -70,6 +72,7 @@ if ($_POST) {
     <?php endif; ?>
 
     <form method="POST" class="form-card form-card-wide">
+        <input type="hidden" name="csrf" value="<?= htmlspecialchars(roles_csrf_token()) ?>">
         <h1>Crear rol</h1>
         <p class="form-sub">Define el nombre y marca las acciones permitidas para este rol.</p>
 

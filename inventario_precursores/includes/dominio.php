@@ -463,7 +463,7 @@ function inv_tareas(PDO $pdo, array $usuario): array
         return [];
     }
     $stmt = $pdo->query(
-        "SELECT v.id, v.numero, v.estado, v.laboratorio_id, v.solicitante_id, v.solicitante, l.nombre AS lab_nombre
+        "SELECT v.id, v.numero, v.estado, v.laboratorio_id, v.solicitante_id, v.solicitante, v.jefe_id, l.nombre AS lab_nombre
          FROM vales v JOIN laboratorios l ON l.id = v.laboratorio_id
          WHERE v.estado IN ('Pendiente','Autorizado') ORDER BY v.id DESC"
     );
@@ -496,6 +496,11 @@ function inv_puede_autorizar_vale(array $usuario, array $vale): bool
     }
     // Separacion de funciones: nadie da el visto bueno a su propio vale (salvo el superadmin).
     if ((int) ($vale['solicitante_id'] ?? 0) === $usuario['id'] && $usuario['es_superadmin'] !== 1) {
+        return false;
+    }
+    // El visto bueno lo da el jefe elegido al crear el vale (vales antiguos sin jefe_id: regla anterior).
+    $jefeId = (int) ($vale['jefe_id'] ?? 0);
+    if ($jefeId > 0 && $jefeId !== $usuario['id'] && $usuario['es_superadmin'] !== 1) {
         return false;
     }
     return true;

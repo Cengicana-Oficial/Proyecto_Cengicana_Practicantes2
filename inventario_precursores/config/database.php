@@ -228,6 +228,7 @@ function inv_esquema(PDO $pdo): void
             solicitante VARCHAR(160) NOT NULL,
             proyecto VARCHAR(200) NOT NULL,
             jefe VARCHAR(160) NOT NULL DEFAULT '',
+            jefe_id INT NULL,
             estado ENUM('Pendiente','Autorizado','Entregado','Rechazado','Anulado') NOT NULL DEFAULT 'Pendiente',
             motivo VARCHAR(500) NULL,
             fecha_entrega DATE NULL,
@@ -242,6 +243,12 @@ function inv_esquema(PDO $pdo): void
             CONSTRAINT fk_vales_lab FOREIGN KEY (laboratorio_id) REFERENCES laboratorios (id)
         )" . $motor
     );
+
+    // Bases creadas antes de jefe_id: el visto bueno queda atado al jefe elegido en el vale.
+    $col = $pdo->query("SELECT COUNT(*) FROM information_schema.columns WHERE table_schema = DATABASE() AND table_name = 'vales' AND column_name = 'jefe_id'");
+    if ((int) $col->fetchColumn() === 0) {
+        $pdo->exec('ALTER TABLE vales ADD COLUMN jefe_id INT NULL AFTER jefe');
+    }
 
     $pdo->exec(
         "CREATE TABLE IF NOT EXISTS vale_items (

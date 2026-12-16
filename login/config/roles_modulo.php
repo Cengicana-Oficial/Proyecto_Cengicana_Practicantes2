@@ -77,19 +77,40 @@ function cengi_rm_rol_compatible(PDO $db, $rolId, $moduloId)
  */
 function cengi_rm_rol_en_modulo(PDO $db, $usuarioId, $modulo)
 {
+    $roles = cengi_rm_roles_en_modulo($db, [(int) $usuarioId], $modulo);
+    return $roles[(int) $usuarioId] ?? null;
+}
+
+/**
+ * Igual que cengi_rm_rol_en_modulo() para varios usuarios con una sola consulta:
+ * [usuario_id => ['rol_id', 'nombre_rol'] o null].
+ */
+function cengi_rm_roles_en_modulo(PDO $db, array $usuarioIds, $modulo)
+{
+    $usuarioIds = array_values(array_unique(array_map('intval', $usuarioIds)));
+    if (!$usuarioIds) {
+        return [];
+    }
     $moduloId = cengi_rm_modulo_id($db, $modulo);
-    $stmt = $db->prepare('SELECT u.es_superadmin, um.usuario_id AS tiene_modulo, r.id AS rol_id, r.nombre_rol,
+    $marcas = implode(',', array_fill(0, count($usuarioIds), '?'));
+    $stmt = $db->prepare("SELECT u.id AS usuario_id, u.es_superadmin, um.usuario_id AS tiene_modulo, r.id AS rol_id, r.nombre_rol,
             rp.id AS rp_id, rp.nombre_rol AS rp_nombre
         FROM usuarios u
         LEFT JOIN usuario_modulo um ON um.usuario_id = u.id AND um.modulo_id = ?
         LEFT JOIN roles r ON r.id = um.rol_id
         LEFT JOIN roles rp ON rp.id = u.rol_id
-        WHERE u.id = ?');
-    $stmt->execute([$moduloId, (int) $usuarioId]);
-    $f = $stmt->fetch(PDO::FETCH_ASSOC);
-    if (!$f) {
-        return null;
+        WHERE u.id IN ($marcas)");
+    $stmt->execute(array_merge([$moduloId], $usuarioIds));
+    $out = array_fill_keys($usuarioIds, null);
+    foreach ($stmt->fetchAll(PDO::FETCH_ASSOC) as $f) {
+        $out[(int) $f['usuario_id']] = cengi_rm_resolver_rol($db, $f, $moduloId);
     }
+    return $out;
+}
+
+/** Regla de cengi_rm_rol_en_modulo() aplicada a una fila de la consulta. */
+function cengi_rm_resolver_rol(PDO $db, array $f, $moduloId)
+{
     $plataforma = $f['rp_id'] !== null ? ['rol_id' => (int) $f['rp_id'], 'nombre_rol' => (string) $f['rp_nombre']] : null;
     if ((int) $f['es_superadmin'] === 1) {
         return $plataforma;

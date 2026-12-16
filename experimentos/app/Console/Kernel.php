@@ -18,6 +18,8 @@ class Kernel extends ConsoleKernel
         // Datos de las estaciones ICC (pestana Clima de los ensayos).
         $schedule->command('clima:sincronizar-icc --dias=3')->hourlyAt(10)->withoutOverlapping();
         $schedule->command('laboratorio:sincronizar')->everyFifteenMinutes()->withoutOverlapping();
+        // Usuarios del portal con el modulo Experimentos (para asignar formularios, proyectos y ensayos).
+        $schedule->command('experimentos:sincronizar-usuarios')->everyTenMinutes()->withoutOverlapping();
     }
 
     /**

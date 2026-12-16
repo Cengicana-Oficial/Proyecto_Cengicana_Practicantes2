@@ -169,10 +169,31 @@ if (!$ruta_archivo || !file_exists($ruta_archivo)) {
 
 // Verificar que la ruta está dentro de la carpeta permitida (prevenir path traversal)
 $ruta_real = realpath($ruta_archivo);
-if (!$ruta_real || strpos($ruta_real, $carpeta_esperada) !== 0) {
+if (!$ruta_real || strpos($ruta_real, rtrim($carpeta_esperada, '/\\') . DIRECTORY_SEPARATOR) !== 0) {
     error_log("ERROR: Intento de acceso fuera de la carpeta permitida");
     header("HTTP/1.0 403 Forbidden");
     die("Acceso denegado a este archivo");
+}
+
+// Quien solo ve solicitudes aprobadas solo abre archivos de solicitudes aprobadas y no ocultas,
+// igual que el listado de modulos/solicitudes_unificadas.php.
+if (can_access('ver_solicitudes_aprobadas') && !can_access('ver_solicitudes') && !can_access('gestionar_solicitudes')) {
+    $columna = $tipo === 'listado' ? 'm.ruta_carta_pdf' : 's.ruta_carta_pdf';
+    $permitidos = Conexion::conectar()->query("
+        SELECT {$columna}
+        FROM solicitudes s
+        INNER JOIN estados e ON s.id_estado = e.id_estado
+        LEFT JOIN solicitud_museo m ON s.id_solicitud = m.id_solicitud
+        LEFT JOIN solicitudes_ocultas sox ON s.id_solicitud = sox.id_solicitud
+        WHERE sox.id_solicitud IS NULL
+          AND LOWER(TRIM(e.nombre_estado)) = 'aprobado'
+          AND {$columna} IS NOT NULL AND {$columna} <> ''
+    ")->fetchAll(PDO::FETCH_COLUMN);
+    $permitidos = array_map(static fn($r) => basename(str_replace('\\', '/', (string) $r)), $permitidos);
+    if (!in_array(basename($ruta_real), $permitidos, true)) {
+        header("HTTP/1.0 403 Forbidden");
+        die("Acceso denegado a este archivo");
+    }
 }
 
 // Verificar que es un archivo con extensión permitida

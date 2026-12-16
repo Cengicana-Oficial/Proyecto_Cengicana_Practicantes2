@@ -82,7 +82,9 @@ if ($_POST) {
     $modulosRol = rol_mod_leer_post($_POST, $modulos);
     $conflictos = rol_mod_conflictos($conn, $id, $modulosRol);
 
-    if ($nombre === "") {
+    if (!roles_csrf_valido()) {
+        $error = "La sesión del formulario expiró. Vuelve a intentarlo.";
+    } elseif ($nombre === "") {
         $error = "El nombre no puede estar vacio";
     } elseif ($conflictos) {
         $partes = [];
@@ -147,6 +149,7 @@ if ($_POST) {
     <?php endif; ?>
 
     <form method="POST" class="form-card form-card-wide">
+        <input type="hidden" name="csrf" value="<?= htmlspecialchars(roles_csrf_token()) ?>">
         <h1>Editar rol y permisos</h1>
         <p class="form-sub">Actualiza el nombre y las acciones disponibles para el rol #<?= (int) $rol['id'] ?>.</p>
 
